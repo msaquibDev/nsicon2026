@@ -39,7 +39,8 @@ type LookupResult = {
   events: string[];
 };
 
-const genericSubmitError = "We couldn't process your invitation. Please try again.";
+const genericSubmitError =
+  "We couldn't process your invitation. Please try again.";
 class DeliveryRejectedError extends Error {}
 const allowedValidationErrors = new Set([
   "Enter a name of 1 to 100 characters.",
@@ -50,7 +51,7 @@ const allowedValidationErrors = new Set([
 
 async function readJson(response: Response) {
   try {
-    return await response.json() as Record<string, unknown>;
+    return (await response.json()) as Record<string, unknown>;
   } catch {
     return {};
   }
@@ -68,13 +69,18 @@ async function waitForEmailAcceptance(jobId: string) {
     if (!response.ok) throw new Error(genericSubmitError);
 
     if (data.emailStatus === "accepted") {
-      const whatsapp = data.whatsapp as { sent?: number; total?: number } | undefined;
+      const whatsapp = data.whatsapp as
+        | { sent?: number; total?: number }
+        | undefined;
       return {
         email: { sent: true },
         whatsapp: { sent: whatsapp?.sent || 0, total: whatsapp?.total || 0 },
       } satisfies DeliveryResult;
     }
-    if (data.emailStatus === "failed" || (data.status === "failed" && !data.emailStatus)) {
+    if (
+      data.emailStatus === "failed" ||
+      (data.status === "failed" && !data.emailStatus)
+    ) {
       throw new DeliveryRejectedError(genericSubmitError);
     }
     await new Promise((resolve) => setTimeout(resolve, 1000));
@@ -95,9 +101,10 @@ async function submitAndConfirm(
   });
   const data = await readJson(response);
   if (!response.ok) {
-    const message = typeof data.error === "string" && allowedValidationErrors.has(data.error)
-      ? data.error
-      : genericSubmitError;
+    const message =
+      typeof data.error === "string" && allowedValidationErrors.has(data.error)
+        ? data.error
+        : genericSubmitError;
     throw new Error(message);
   }
   if (typeof data.jobId !== "string") throw new Error(genericSubmitError);
@@ -120,8 +127,14 @@ export default function HomePage() {
   const submittingRef = useRef(false);
   const [pendingJobId, setPendingJobId] = useState<string | null>(null);
   const pendingJobIdRef = useRef<string | null>(null);
-  const [pendingResend, setPendingResend] = useState<{ registrationId: string; jobId: string } | null>(null);
-  const pendingResendRef = useRef<{ registrationId: string; jobId: string } | null>(null);
+  const [pendingResend, setPendingResend] = useState<{
+    registrationId: string;
+    jobId: string;
+  } | null>(null);
+  const pendingResendRef = useRef<{
+    registrationId: string;
+    jobId: string;
+  } | null>(null);
 
   const toggleOption = (id: string) => {
     setSelected((current) =>
@@ -165,7 +178,9 @@ export default function HomePage() {
         pendingJobIdRef.current = null;
         setPendingJobId(null);
       }
-      setError(submitError instanceof Error ? submitError.message : genericSubmitError);
+      setError(
+        submitError instanceof Error ? submitError.message : genericSubmitError,
+      );
     } finally {
       submittingRef.current = false;
       setLoading(false);
@@ -203,19 +218,27 @@ export default function HomePage() {
     setLookupError("");
     setResendResult(null);
     if (submittingRef.current) return;
-    if (pendingResendRef.current && pendingResendRef.current.registrationId !== registration.id) return;
+    if (
+      pendingResendRef.current &&
+      pendingResendRef.current.registrationId !== registration.id
+    )
+      return;
     submittingRef.current = true;
     setResending(true);
     try {
-      const confirmed = await submitAndConfirm({
+      const confirmed = await submitAndConfirm(
+        {
           mode: "resend",
           searchTerm,
           registrationId: registration.id,
-      }, pendingResendRef.current?.jobId || null, (jobId) => {
-        const pending = { registrationId: registration.id, jobId };
-        pendingResendRef.current = pending;
-        setPendingResend(pending);
-      });
+        },
+        pendingResendRef.current?.jobId || null,
+        (jobId) => {
+          const pending = { registrationId: registration.id, jobId };
+          pendingResendRef.current = pending;
+          setPendingResend(pending);
+        },
+      );
       pendingResendRef.current = null;
       setPendingResend(null);
       setResendResult(confirmed);
@@ -224,7 +247,9 @@ export default function HomePage() {
         pendingResendRef.current = null;
         setPendingResend(null);
       }
-      setLookupError(resendError instanceof Error ? resendError.message : genericSubmitError);
+      setLookupError(
+        resendError instanceof Error ? resendError.message : genericSubmitError,
+      );
     } finally {
       submittingRef.current = false;
       setResending(false);
@@ -415,12 +440,21 @@ export default function HomePage() {
             {result && (
               <Alert className="rounded-xl border-green-200 bg-green-50 text-green-900">
                 <AlertDescription>
-                  <p className="font-semibold">Your invitation has been successfully submitted for email delivery!</p>
-                  {result.whatsapp.total > 0 && result.whatsapp.sent === result.whatsapp.total && (
-                    <p className="mt-1">WhatsApp notification has also been queued.</p>
-                  )}
+                  <p className="font-semibold">
+                    Your invitation has been successfully submitted for email
+                    delivery!
+                  </p>
+                  {result.whatsapp.total > 0 &&
+                    result.whatsapp.sent === result.whatsapp.total && (
+                      <p className="mt-1">
+                        WhatsApp notification has also been queued.
+                      </p>
+                    )}
                   <p className="mt-2 leading-6">
-                    Please wait a few minutes for the email to arrive. If you don't receive it immediately, check your Spam folder and wait a little longer. Please do not click the Send button repeatedly, as this may result in duplicate invitations.
+                    Please wait a few minutes for the email to arrive. If you
+                    don't receive it immediately, check your Spam folder and
+                    wait a little longer. Please do not click the Send button
+                    repeatedly.
                   </p>
                 </AlertDescription>
               </Alert>
@@ -439,9 +473,16 @@ export default function HomePage() {
               ) : (
                 <>
                   <QrCode className="mr-2 h-5 w-5" />
-                  {pendingJobId ? "Check invitation status" : <>Send{" "}{selected.length
-                    ? `${selected.length} selected invitation${selected.length === 1 ? "" : "s"}`
-                    : "my invitation"}</>}
+                  {pendingJobId ? (
+                    "Check invitation status"
+                  ) : (
+                    <>
+                      Send{" "}
+                      {selected.length
+                        ? `${selected.length} selected invitation${selected.length === 1 ? "" : "s"}`
+                        : "my invitation"}
+                    </>
+                  )}
                 </>
               )}
             </Button>
@@ -450,70 +491,101 @@ export default function HomePage() {
               events you plan to attend.
             </p>
           </form>
-            <div className="mt-8 border-t border-slate-200 pt-7">
-              <h3 className="text-lg font-semibold text-slate-900">
-                Already registered? Find your invitation
-              </h3>
-              <p className="mt-1 text-sm leading-6 text-slate-500">
-                Search with the registered email, WhatsApp number, or full name.
-                Resending keeps the original name, events, and QR code.
-              </p>
-              <form
-                onSubmit={handleLookup}
-                className="mt-4 flex flex-col gap-3 sm:flex-row"
+          <div className="mt-8 border-t border-slate-200 pt-7">
+            <h3 className="text-lg font-semibold text-slate-900">
+              Already registered? Find your invitation
+            </h3>
+            <p className="mt-1 text-sm leading-6 text-slate-500">
+              Search with the registered email, WhatsApp number, or full name.
+              Resending keeps the original name, events, and QR code.
+            </p>
+            <form
+              onSubmit={handleLookup}
+              className="mt-4 flex flex-col gap-3 sm:flex-row"
+            >
+              <Input
+                value={searchTerm}
+                onChange={(event) => setSearchTerm(event.target.value)}
+                placeholder="Registered email, WhatsApp number, or full name"
+                required
+                className="h-12 rounded-xl border-slate-300 focus-visible:ring-[#526aa7]"
+              />
+              <Button
+                type="submit"
+                disabled={lookupLoading}
+                className="h-12 rounded-xl bg-[#4663a8] px-6 hover:bg-[#3b5594]"
               >
-                <Input
-                  value={searchTerm}
-                  onChange={(event) => setSearchTerm(event.target.value)}
-                  placeholder="Registered email, WhatsApp number, or full name"
-                  required
-                  className="h-12 rounded-xl border-slate-300 focus-visible:ring-[#526aa7]"
-                />
+                {lookupLoading ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  "Search"
+                )}
+              </Button>
+            </form>
+            {lookupError && (
+              <p role="alert" className="mt-3 text-sm text-rose-700">
+                {lookupError}
+              </p>
+            )}
+            {lookups?.map((lookup) => (
+              <div
+                key={lookup.id}
+                className="mt-4 rounded-2xl border border-blue-100 bg-blue-50/60 p-4"
+              >
+                <p className="font-semibold text-slate-900">{lookup.name}</p>
+                <p className="mt-1 text-sm text-slate-600">
+                  Registered for: {lookup.events.join(", ")}
+                </p>
                 <Button
-                  type="submit"
-                  disabled={lookupLoading}
-                  className="h-12 rounded-xl bg-[#4663a8] px-6 hover:bg-[#3b5594]"
+                  type="button"
+                  onClick={() => handleResend(lookup)}
+                  disabled={
+                    resending ||
+                    loading ||
+                    Boolean(
+                      pendingResend &&
+                      pendingResend.registrationId !== lookup.id,
+                    )
+                  }
+                  className="mt-4 w-full rounded-xl bg-[#4663a8] hover:bg-[#3b5594]"
                 >
-                  {lookupLoading ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
+                  {resending ? (
+                    <>
+                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                      Sending Invitation...
+                    </>
+                  ) : pendingResend?.registrationId === lookup.id ? (
+                    "Check delivery status"
                   ) : (
-                    "Search"
+                    "Resend to my registered email and WhatsApp"
                   )}
                 </Button>
-              </form>
-              {lookupError && (
-                <p role="alert" className="mt-3 text-sm text-rose-700">
-                  {lookupError}
-                </p>
-              )}
-              {lookups?.map((lookup) => (
-                <div key={lookup.id} className="mt-4 rounded-2xl border border-blue-100 bg-blue-50/60 p-4">
-                  <p className="font-semibold text-slate-900">{lookup.name}</p>
-                  <p className="mt-1 text-sm text-slate-600">Registered for: {lookup.events.join(", ")}</p>
-                  <Button
-                    type="button"
-                    onClick={() => handleResend(lookup)}
-                    disabled={resending || loading || Boolean(pendingResend && pendingResend.registrationId !== lookup.id)}
-                    className="mt-4 w-full rounded-xl bg-[#4663a8] hover:bg-[#3b5594]"
-                  >
-                    {resending ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" />Sending Invitation...</> : pendingResend?.registrationId === lookup.id ? "Check delivery status" : "Resend to my registered email and WhatsApp"}
-                  </Button>
-                </div>
-              ))}
-              {resendResult && (
-                <Alert className="mt-4 rounded-xl border-green-200 bg-green-50 text-green-900">
-                  <AlertDescription>
-                    <p className="font-semibold">Your invitation has been successfully submitted for email delivery!</p>
-                    {resendResult.whatsapp.total > 0 && resendResult.whatsapp.sent === resendResult.whatsapp.total && (
-                      <p className="mt-1">WhatsApp notification has also been queued.</p>
+              </div>
+            ))}
+            {resendResult && (
+              <Alert className="mt-4 rounded-xl border-green-200 bg-green-50 text-green-900">
+                <AlertDescription>
+                  <p className="font-semibold">
+                    Your invitation has been successfully submitted for email
+                    delivery!
+                  </p>
+                  {resendResult.whatsapp.total > 0 &&
+                    resendResult.whatsapp.sent ===
+                      resendResult.whatsapp.total && (
+                      <p className="mt-1">
+                        WhatsApp notification has also been queued.
+                      </p>
                     )}
-                    <p className="mt-2 leading-6">
-                      Please wait a few minutes for the email to arrive. If you don't receive it immediately, check your Spam folder and wait a little longer. Please do not click the Send button repeatedly, as this may result in duplicate invitations.
-                    </p>
-                  </AlertDescription>
-                </Alert>
-              )}
-            </div>
+                  <p className="mt-2 leading-6">
+                    Please wait a few minutes for the email to arrive. If you
+                    don't receive it immediately, check your Spam folder and
+                    wait a little longer. Please do not click the Send button
+                    repeatedly.
+                  </p>
+                </AlertDescription>
+              </Alert>
+            )}
+          </div>
         </section>
         <footer className="py-7 text-center text-xs text-slate-400">
           NSICON 2026 · Ahmedabad
