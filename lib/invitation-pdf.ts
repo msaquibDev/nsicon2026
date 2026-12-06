@@ -13,9 +13,15 @@ export const INVITATION_OPTIONS = {
 export type InvitationId = keyof typeof INVITATION_OPTIONS;
 
 const flyerPositions = [
-  { qrX: 222, qrY: 276, nameX: 347, nameY: 321, nameWidth: 425, nameSize: 18 },
-  { qrX: 250, qrY: 185, nameX: 370, nameY: 236, nameWidth: 410, nameSize: 18 },
-  { qrX: 216, qrY: 210, nameX: 347, nameY: 252, nameWidth: 425, nameSize: 18 },
+  { qrBoxX: 222, qrBoxY: 276, qrBoxSize: 108 },
+  { qrBoxX: 250, qrBoxY: 179, qrBoxSize: 104 },
+  { qrBoxX: 220, qrBoxY: 208, qrBoxSize: 104 },
+] as const;
+
+const inviteeNamePositions = [
+  { x: 216, y: 820, patchX: 211, patchY: 816, patchWidth: 240, patchHeight: 22, textWidth: 220, size: 15, color: rgb(0.94, 0.96, 0.98), align: "left" },
+  { x: 430, y: 989, patchX: 370, patchY: 984, patchWidth: 120, patchHeight: 20, textWidth: 400, size: 14, color: rgb(0.91, 0.80, 0.94), align: "center" },
+  { x: 216, y: 857, patchX: 211, patchY: 852, patchWidth: 130, patchHeight: 24, textWidth: 220, size: 15, color: rgb(0.98, 0.965, 0.925), align: "left" },
 ] as const;
 
 function fitFontSize(text: string, font: PDFFont, maxWidth: number, size: number) {
@@ -28,7 +34,6 @@ export async function createInvitationPdf(name: string, qrData: string, invitati
   const sourceBytes = await readFile(path.join(process.cwd(), "public", "Invitation.pdf"));
   const source = await PDFDocument.load(sourceBytes);
   const output = await PDFDocument.create();
-  const bold = await output.embedFont(StandardFonts.HelveticaBold);
   const regular = await output.embedFont(StandardFonts.Helvetica);
   const qrBytes = await QRCode.toBuffer(qrData, {
     type: "png",
@@ -39,63 +44,43 @@ export async function createInvitationPdf(name: string, qrData: string, invitati
   });
   const qr = await output.embedPng(qrBytes);
   const cleanedName = name.trim().replace(/\s+/g, " ");
-  const displayName = cleanedName.toUpperCase();
 
   for (const invitation of invitations) {
     const pageIndex = INVITATION_OPTIONS[invitation].page;
     const [page] = await output.copyPages(source, [pageIndex]);
     output.addPage(page);
     const position = flyerPositions[pageIndex];
-    const pageWidth = page.getWidth();
-    const nameFontSize = fitFontSize(displayName, bold, position.nameWidth, position.nameSize);
-
-    // The source has a sample name in this line. Paint over the sample, then print the invitee.
-    page.drawRectangle({
-      x: position.nameX - 4,
-      y: position.nameY - 5,
-      width: Math.min(position.nameWidth + 12, pageWidth - position.nameX + 4),
-      height: 25,
-      color: rgb(0.98, 0.965, 0.925),
-    });
-    page.drawText(displayName, {
-      x: position.nameX,
-      y: position.nameY,
-      size: nameFontSize,
-      font: bold,
-      color: rgb(0.24, 0.16, 0.12),
-      maxWidth: position.nameWidth,
-    });
-
     // Place the entry QR inside the printed square on each flyer.
-    const qrSize = 102;
-    page.drawRectangle({
-      x: position.qrX - 2,
-      y: position.qrY - 2,
-      width: qrSize + 4,
-      height: qrSize + 4,
-      color: rgb(1, 1, 1),
+    const qrSize = 88;
+    const qrOffset = (position.qrBoxSize - qrSize) / 2;
+    page.drawImage(qr, {
+      x: position.qrBoxX + qrOffset,
+      y: position.qrBoxY + qrOffset,
+      width: qrSize,
+      height: qrSize,
     });
-    page.drawImage(qr, { x: position.qrX, y: position.qrY, width: qrSize, height: qrSize });
 
-    // Banquet's artwork also contains a literal "Name of Invitee" above its body text.
-    if (pageIndex === 0) {
-      page.drawRectangle({
-        x: 211,
-        y: 816,
-        width: 240,
-        height: 22,
-        color: rgb(0.94, 0.96, 0.98),
-      });
-      const topSize = fitFontSize(displayName, regular, 220, 15);
-      page.drawText(cleanedName, {
-        x: 216,
-        y: 820,
-        size: topSize,
-        font: regular,
-        color: rgb(0.20, 0.25, 0.32),
-        maxWidth: 220,
-      });
-    }
+    // Replace the printed "Name of Invitee" label in each flyer header as well.
+    const header = inviteeNamePositions[pageIndex];
+    page.drawRectangle({
+      x: header.patchX,
+      y: header.patchY,
+      width: header.patchWidth,
+      height: header.patchHeight,
+      color: header.color,
+    });
+    const topSize = fitFontSize(cleanedName, regular, header.textWidth, header.size);
+    const topX = header.align === "center"
+      ? header.x - regular.widthOfTextAtSize(cleanedName, topSize) / 2
+      : header.x;
+    page.drawText(cleanedName, {
+      x: topX,
+      y: header.y,
+      size: topSize,
+      font: regular,
+      color: rgb(0.20, 0.25, 0.32),
+      maxWidth: header.textWidth,
+    });
   }
 
   return Buffer.from(await output.save());

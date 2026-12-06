@@ -1,4 +1,3 @@
-import { randomBytes } from "node:crypto";
 import { Collection } from "mongodb";
 import { NextRequest, NextResponse } from "next/server";
 import { createInvitationPdf, INVITATION_OPTIONS, InvitationId, sealInvitationLink } from "@/lib/invitation-pdf";
@@ -213,7 +212,13 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ duplicate: true, error: `${reason} Search your registered details below to resend the same invitations.` }, { status: 409 });
     }
 
-    const qrValue = `NSI26-${randomBytes(10).toString("hex").toUpperCase()}`;
+    const counter = await (await getDatabase()).collection<{ _id: string; sequence: number }>("counters").findOneAndUpdate(
+      { _id: "nsicon_invitation_code" },
+      { $inc: { sequence: 1 } },
+      { upsert: true, returnDocument: "after" },
+    );
+    if (!counter) throw new Error("Could not allocate an entry code.");
+    const qrValue = `NSI26-${String(counter.sequence).padStart(2, "0")}`;
     const qrData = buildScanUrl(qrValue, request.nextUrl.origin);
     const pdf = await createInvitationPdf(name, qrData, selected);
 

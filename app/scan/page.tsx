@@ -20,7 +20,7 @@ export default async function ScanPage({ searchParams }: ScanPageProps) {
   const code = typeof searchParams.code === "string" ? searchParams.code.trim().toUpperCase() : "";
   let invitation: InvitationRecord | null = null;
 
-  if (/^NSI26-[A-F0-9]{20}$/.test(code)) {
+  if (/^NSI26-(?:\d{2,}|[A-F0-9]{20})$/.test(code)) {
     const collection = (await getDatabase()).collection<InvitationRecord>("nsicon_invitations");
     invitation = await collection.findOne(
       { qr_code: code },
