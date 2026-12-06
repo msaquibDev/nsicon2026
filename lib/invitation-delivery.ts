@@ -1,4 +1,5 @@
 import { ObjectId } from "mongodb";
+import { waitUntil } from "@vercel/functions";
 import { createInvitationPdf, INVITATION_OPTIONS, InvitationId, sealInvitationLink } from "@/lib/invitation-pdf";
 import { getDatabase } from "@/lib/mongodb";
 
@@ -268,29 +269,43 @@ export async function processInvitationDeliveryJob(jobId: string) {
   logDelivery("delivery_job_finished", { jobId, status, emailStatus, whatsappSent: whatsapp.sent, whatsappTotal: whatsapp.total });
 }
 
-export async function dispatchInvitationDeliveryJob(jobId: string, origin: string) {
-  const secret = process.env.NEXTAUTH_SECRET;
-  if (!secret) throw new Error("NEXTAUTH_SECRET is required to dispatch delivery jobs.");
-  const endpoint = new URL("/.netlify/functions/invitation-delivery-background", origin);
-  const response = await fetch(endpoint, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${secret}` },
-    body: JSON.stringify({ jobId }),
-    signal: AbortSignal.timeout(5000),
-  });
-  if (response.status === 202) return true;
-  if (process.env.NODE_ENV === "development") {
-    // `next dev` does not expose Netlify functions; run the durable queued job
-    // in the local Node process so local development still sends notifications.
-    void processInvitationDeliveryJob(jobId).catch((error) => {
-      logDelivery("local_delivery_worker_failed", { jobId, error: error instanceof Error ? error.message : "worker_failed" });
+async function runInvitationDeliveryJob(jobId: string) {
+  try {
+    await processInvitationDeliveryJob(jobId);
+  } catch (firstError) {
+    logDelivery("background_delivery_worker_retrying", {
+      jobId,
+      error: firstError instanceof Error ? firstError.name : "UnknownError",
     });
-    return true;
+    await delay(1000);
+    try {
+      await processInvitationDeliveryJob(jobId);
+    } catch (error) {
+      logDelivery("background_delivery_worker_failed", {
+        jobId,
+        error: error instanceof Error ? error.name : "UnknownError",
+      });
+    }
+
+    try {
+      const database = await getDatabase();
+      await database.collection<DeliveryJob>("nsicon_delivery_jobs").updateOne(
+        { _id: new ObjectId(jobId), status: "processing" },
+        { $set: { status: "unknown", email_status: "unknown", finished_at: new Date() } },
+      );
+    } catch {
+      logDelivery("background_delivery_status_update_failed", { jobId });
+    }
   }
-  if (response.status !== 202) {
-    throw new Error(`Background delivery function returned HTTP ${response.status}.`);
+}
+
+export function scheduleInvitationDeliveryJob(jobId: string) {
+  const deliveryTask = runInvitationDeliveryJob(jobId);
+  if (process.env.VERCEL) {
+    waitUntil(deliveryTask);
+  } else {
+    void deliveryTask;
   }
-  return false;
 }
 
 export async function createInvitationDeliveryJob(registrationId: ObjectId, origin: string) {
@@ -306,29 +321,6 @@ export async function createInvitationDeliveryJob(registrationId: ObjectId, orig
   });
   logDelivery("delivery_job_queued", { jobId: jobId.toString(), registrationId: registrationId.toString() });
 
-  try {
-    const dispatched = await dispatchInvitationDeliveryJob(jobId.toString(), origin);
-    if (dispatched) logDelivery("delivery_job_dispatched", { jobId: jobId.toString() });
-  } catch (error) {
-    // The durable queued job is picked up by the scheduled recovery function.
-    logDelivery("delivery_job_dispatch_deferred", {
-      jobId: jobId.toString(),
-      reason: error instanceof Error ? error.message : "dispatch_failed",
-    });
-  }
+  scheduleInvitationDeliveryJob(jobId.toString());
   return jobId;
-}
-
-export async function dispatchQueuedInvitationJobs() {
-  const database = await getDatabase();
-  const jobs = await database.collection<DeliveryJob>("nsicon_delivery_jobs")
-    .find({ status: "queued" }, { projection: { _id: 1, origin: 1 } })
-    .sort({ created_at: 1 })
-    .limit(20)
-    .toArray();
-  const dispatched = await Promise.allSettled(jobs.map((job) => dispatchInvitationDeliveryJob(job._id.toString(), job.origin)));
-  logDelivery("delivery_queue_recovery_run", {
-    queued: jobs.length,
-    dispatched: dispatched.filter((result) => result.status === "fulfilled" && result.value).length,
-  });
 }

@@ -1,10 +1,11 @@
 import { Collection, ObjectId } from "mongodb";
 import { NextRequest, NextResponse } from "next/server";
 import { INVITATION_OPTIONS, InvitationId } from "@/lib/invitation-pdf";
-import { createInvitationDeliveryJob } from "@/lib/invitation-delivery";
+import { createInvitationDeliveryJob, scheduleInvitationDeliveryJob } from "@/lib/invitation-delivery";
 import { getDatabase } from "@/lib/mongodb";
 
 export const runtime = "nodejs";
+export const maxDuration = 120;
 
 const validInvitations = Object.keys(INVITATION_OPTIONS) as InvitationId[];
 let invitationIndexesReady: Promise<void> | undefined;
@@ -77,6 +78,7 @@ export async function POST(request: NextRequest) {
       const job = await (await getDatabase()).collection<DeliveryTracking>("nsicon_delivery_jobs")
         .findOne({ _id: new ObjectId(jobId) });
       if (!job) return NextResponse.json({ error: "Invitation status is unavailable." }, { status: 404 });
+      if (job.status === "queued") scheduleInvitationDeliveryJob(jobId);
       return NextResponse.json({
         status: job.status,
         emailStatus: job.email_status || (job.email_delivery_status ? "accepted" : undefined),
