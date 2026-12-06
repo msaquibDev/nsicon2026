@@ -29,8 +29,8 @@ const options = [
 ] as const;
 
 type DeliveryResult = {
-  email: { sent: boolean; error?: string };
-  whatsapp: { sent: number; total: number; errors: string[] };
+  email: { sent: boolean; queued?: boolean; error?: string };
+  whatsapp: { sent: number; total: number; queued?: boolean; errors: string[] };
   qrCode?: string;
 };
 
@@ -339,12 +339,16 @@ export default function HomePage() {
                   <p className="font-semibold">
                     {result.email.sent
                       ? "Your invitation is on its way by email."
+                      : result.email.queued
+                        ? "Your invitation is queued for email delivery."
                       : "Email delivery needs attention."}
                   </p>
                   {result.email.error && (
                     <p className="mt-1">Email: {result.email.error}</p>
                   )}
-                  {result.whatsapp.sent === result.whatsapp.total ? (
+                  {result.whatsapp.queued ? (
+                    <p className="mt-1">WhatsApp delivery is queued.</p>
+                  ) : result.whatsapp.sent === result.whatsapp.total ? (
                     <p className="mt-1">
                       All {result.whatsapp.total} selected invitation
                       {result.whatsapp.total === 1 ? "" : "s"} were sent to
@@ -374,7 +378,7 @@ export default function HomePage() {
               {loading ? (
                 <>
                   <Loader2 className="mr-2 h-5 w-5 animate-spin" />
-                  Preparing your invitations…
+                  Saving your registration…
                 </>
               ) : (
                 <>
@@ -447,8 +451,12 @@ export default function HomePage() {
                   <AlertDescription>
                     {resendResult.email.sent
                       ? "Invitation email resent."
-                      : `Email: ${resendResult.email.error || "not sent."}`}{" "}
-                    {resendResult.whatsapp.sent === resendResult.whatsapp.total
+                      : resendResult.email.queued
+                        ? "Invitation email queued for delivery."
+                        : `Email: ${resendResult.email.error || "not sent."}`} {" "}
+                    {resendResult.whatsapp.queued
+                      ? "WhatsApp delivery queued."
+                      : resendResult.whatsapp.sent === resendResult.whatsapp.total
                       ? "WhatsApp invitation(s) resent."
                       : `WhatsApp: ${resendResult.whatsapp.errors.join(" ")}`}
                   </AlertDescription>

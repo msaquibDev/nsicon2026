@@ -1,6 +1,7 @@
 import { Collection } from "mongodb";
 import { NextRequest, NextResponse } from "next/server";
-import { createInvitationPdf, INVITATION_OPTIONS, InvitationId, sealInvitationLink } from "@/lib/invitation-pdf";
+import { INVITATION_OPTIONS, InvitationId } from "@/lib/invitation-pdf";
+import { createInvitationDeliveryJob } from "@/lib/invitation-delivery";
 import { getDatabase } from "@/lib/mongodb";
 
 export const runtime = "nodejs";
@@ -22,11 +23,6 @@ type RegisteredInvitation = {
 function normalizeWhatsApp(value: string) {
   const digits = value.replace(/\D/g, "");
   return `+91${digits}`;
-}
-
-function buildScanUrl(code: string, origin: string) {
-  const base = process.env.NEXTAUTH_URL || origin;
-  return new URL(`/scan?code=${encodeURIComponent(code)}`, base).toString();
 }
 
 function findRegisteredInvitations(collection: Collection<RegisteredInvitation>, rawTerm: string) {
@@ -60,105 +56,6 @@ function ensureInvitationIndexes(collection: Collection<RegisteredInvitation>) {
   return invitationIndexesReady;
 }
 
-async function sendEmail(email: string, name: string, qrValue: string, pdf: Buffer, selected: InvitationId[]) {
-  const endpoint = process.env.ZEPTO_URL;
-  const token = process.env.ZEPTO_TOKEN;
-  const sender = process.env.ZEPTO_FROM;
-  if (!endpoint || !token || !sender) throw new Error("Email is not configured. Check ZEPTO_URL, ZEPTO_TOKEN, and ZEPTO_FROM.");
-
-  const templateKey = process.env.ZEPTO_TEMPLATE_KEY;
-  const requestUrl = new URL(endpoint);
-  if (templateKey && /\/email\/?$/.test(requestUrl.pathname)) {
-    requestUrl.pathname = requestUrl.pathname.replace(/\/email\/?$/, "/email/template");
-  }
-  const eventNames = selected.map((id) => INVITATION_OPTIONS[id].title).join(", ");
-  const response = await fetch(requestUrl, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Zoho-enczapikey ${token}`,
-      Accept: "application/json",
-    },
-    body: JSON.stringify({
-      from: { address: sender, name: "NSICON 2026" },
-      to: [{ email_address: { address: email, name } }],
-      ...(templateKey
-        ? {
-            template_key: templateKey,
-            merge_info: { name, events: eventNames, qr_code: qrValue },
-          }
-        : {
-            subject: "Your personalized NSICON 2026 invitation",
-            htmlbody: `<p>Dear ${escapeHtml(name)},</p><p>Please find your personalized ${eventNames} invitation${selected.length === 1 ? "" : "s"} attached. Your QR code is printed on each selected invitation for event entry.</p><p>We look forward to welcoming you to NSICON 2026.</p>`,
-          }),
-      attachments: [{ name: "NSICON-2026-Invitations.pdf", mime_type: "application/pdf", content: pdf.toString("base64") }],
-    }),
-    signal: AbortSignal.timeout(20000),
-  });
-
-  if (!response.ok) {
-    const message = await response.text();
-    throw new Error(`Email provider returned ${response.status}${message ? `: ${message.slice(0, 240)}` : "."}`);
-  }
-}
-
-function escapeHtml(value: string) {
-  return value.replace(/[&<>"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character] || character);
-}
-
-async function sendWhatsApp(phone: string, name: string, selected: InvitationId[], qrValue: string, origin: string) {
-  const apiKey = process.env.AISENSY_API_KEY;
-  const campaignName = process.env.AISENSY_CAMPAIGN_NAME;
-  const endpoint = process.env.AISENSY_API_URL || "https://backend.aisensy.com/campaign/t1/api/v2";
-  const errors: string[] = [];
-  let sent = 0;
-
-  if (!apiKey || !campaignName) {
-    return {
-      sent,
-      total: selected.length,
-      errors: ["WhatsApp delivery is temporarily unavailable. Please try again later."],
-    };
-  }
-
-  let failed = 0;
-  for (const invitation of selected) {
-    try {
-      const base = process.env.NEXTAUTH_URL || origin;
-      const qrData = new URL(`/scan?code=${encodeURIComponent(qrValue)}`, base).toString();
-      const token = sealInvitationLink({ name, qrCode: qrValue, qrData, invitation, expiresAt: Date.now() + 14 * 24 * 60 * 60 * 1000 });
-      const mediaUrl = new URL(`/api/invitation-file?token=${encodeURIComponent(token)}`, base).toString();
-      const response = await fetch(endpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          apiKey,
-          campaignName,
-          destination: phone,
-          userName: name,
-          source: "NSICON 2026 invitations",
-          templateParams: [name, INVITATION_OPTIONS[invitation].title, qrValue],
-          media: { url: mediaUrl, filename: `NSICON-2026-${invitation}.pdf` },
-        }),
-        signal: AbortSignal.timeout(20000),
-      });
-      if (!response.ok) {
-        const detail = await response.text();
-        throw new Error(`AiSensy returned ${response.status}${detail ? `: ${detail.slice(0, 200)}` : "."}`);
-      }
-      sent += 1;
-    } catch {
-      failed += 1;
-    }
-  }
-
-  if (failed) {
-    errors.push(`${failed} WhatsApp invitation${failed === 1 ? " could" : "s could"} not be delivered. Please try again later.`);
-  }
-
-  return { sent, total: selected.length, errors };
-}
-
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
@@ -185,21 +82,13 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: "Registration lookup expired. Search for the registration again." }, { status: 409 });
       }
 
-      const qrData = buildScanUrl(invitation.qr_code, request.nextUrl.origin);
-      const pdf = await createInvitationPdf(invitation.name, qrData, invitation.selected_events);
-      const emailResult: DeliveryResult["email"] = { sent: false };
-      try {
-        await sendEmail(invitation.email, invitation.name, invitation.qr_code, pdf, invitation.selected_events);
-        emailResult.sent = true;
-      } catch (error) {
-        emailResult.error = error instanceof Error ? error.message : "Email send failed.";
-      }
-      const whatsappResult = await sendWhatsApp(invitation.whatsapp_number, invitation.name, invitation.selected_events, invitation.qr_code, request.nextUrl.origin);
-      const result = { email: emailResult, whatsapp: whatsappResult, qrCode: invitation.qr_code };
-      if (!emailResult.sent && whatsappResult.sent === 0) {
-        return NextResponse.json({ ...result, error: emailResult.error || whatsappResult.errors.join(" ") }, { status: 502 });
-      }
-      return NextResponse.json(result);
+      await createInvitationDeliveryJob(invitation._id, request.nextUrl.origin);
+      return NextResponse.json({
+        queued: true,
+        email: { sent: false, queued: true },
+        whatsapp: { sent: 0, total: invitation.selected_events.length, queued: true, errors: [] },
+        qrCode: invitation.qr_code,
+      }, { status: 202 });
     }
 
     const name = typeof body.name === "string" ? body.name.trim().replace(/\s+/g, " ") : "";
@@ -227,10 +116,7 @@ export async function POST(request: NextRequest) {
     );
     if (!counter) throw new Error("Could not allocate an entry code.");
     const qrValue = `NSI26-${String(counter.sequence).padStart(2, "0")}`;
-    const qrData = buildScanUrl(qrValue, request.nextUrl.origin);
-    const pdf = await createInvitationPdf(name, qrData, selected);
-
-    await collection.insertOne({
+    const inserted = await collection.insertOne({
       name,
       email,
       whatsapp_number: phone,
@@ -241,27 +127,16 @@ export async function POST(request: NextRequest) {
       created_at: new Date(),
     });
 
-    const emailResult: DeliveryResult["email"] = { sent: false };
-    try {
-      await sendEmail(email, name, qrValue, pdf, selected);
-      emailResult.sent = true;
-    } catch (error) {
-      emailResult.error = error instanceof Error ? error.message : "Email send failed.";
-    }
-
-    const whatsappResult = await sendWhatsApp(normalizeWhatsApp(rawPhone), name, selected, qrValue, request.nextUrl.origin);
-    const result = { email: emailResult, whatsapp: whatsappResult };
-    if (!emailResult.sent && whatsappResult.sent === 0) {
-      return NextResponse.json({ ...result, error: emailResult.error || whatsappResult.errors.join(" ") }, { status: 502 });
-    }
-    return NextResponse.json({ ...result, qrCode: qrValue });
+    await createInvitationDeliveryJob(inserted.insertedId, request.nextUrl.origin);
+    return NextResponse.json({
+      queued: true,
+      email: { sent: false, queued: true },
+      whatsapp: { sent: 0, total: selected.length, queued: true, errors: [] },
+      qrCode: qrValue,
+    }, { status: 202 });
   } catch (error) {
     console.error("Invitation delivery failed:", error);
     return NextResponse.json({ error: error instanceof Error ? error.message : "Invitation delivery failed." }, { status: 500 });
   }
 }
 
-type DeliveryResult = {
-  email: { sent: boolean; error?: string };
-  whatsapp: { sent: number; total: number; errors: string[] };
-};
