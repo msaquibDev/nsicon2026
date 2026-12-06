@@ -319,14 +319,14 @@ export async function createInvitationDeliveryJob(registrationId: ObjectId, orig
   return jobId;
 }
 
-export async function dispatchQueuedInvitationJobs(origin: string) {
+export async function dispatchQueuedInvitationJobs() {
   const database = await getDatabase();
   const jobs = await database.collection<DeliveryJob>("nsicon_delivery_jobs")
-    .find({ status: "queued" }, { projection: { _id: 1 } })
+    .find({ status: "queued" }, { projection: { _id: 1, origin: 1 } })
     .sort({ created_at: 1 })
     .limit(20)
     .toArray();
-  const dispatched = await Promise.allSettled(jobs.map((job) => dispatchInvitationDeliveryJob(job._id.toString(), origin)));
+  const dispatched = await Promise.allSettled(jobs.map((job) => dispatchInvitationDeliveryJob(job._id.toString(), job.origin)));
   logDelivery("delivery_queue_recovery_run", {
     queued: jobs.length,
     dispatched: dispatched.filter((result) => result.status === "fulfilled" && result.value).length,

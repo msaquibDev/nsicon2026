@@ -15,7 +15,24 @@ export default async function handler(request: Request) {
   }
   if (!body.jobId) return new Response("Missing delivery job id", { status: 400 });
 
-  await processInvitationDeliveryJob(body.jobId);
+  console.info(JSON.stringify({
+    service: "invitation-delivery",
+    event: "background_worker_invoked",
+    timestamp: new Date().toISOString(),
+    jobId: body.jobId,
+  }));
+  try {
+    await processInvitationDeliveryJob(body.jobId);
+  } catch (error) {
+    console.error(JSON.stringify({
+      service: "invitation-delivery",
+      event: "background_worker_failed",
+      timestamp: new Date().toISOString(),
+      jobId: body.jobId,
+      error: error instanceof Error ? error.name : "UnknownError",
+    }));
+    throw error;
+  }
   return new Response(null, { status: 202 });
 }
 
