@@ -47,7 +47,6 @@ export default function HomePage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [result, setResult] = useState<DeliveryResult | null>(null);
-  const [duplicateFound, setDuplicateFound] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
   const [lookups, setLookups] = useState<LookupResult[] | null>(null);
   const [lookupError, setLookupError] = useState("");
@@ -83,13 +82,6 @@ export default function HomePage() {
         body: JSON.stringify({ ...form, selected }),
       });
       const data = await response.json();
-      if (response.status === 409 && data.duplicate) {
-        setDuplicateFound(true);
-        setError(
-          data.error || "This email or WhatsApp number is already registered.",
-        );
-        return;
-      }
       if (!response.ok && !data.email?.sent) {
         throw new Error(
           data.error || "We couldn't send the invitation. Please try again.",
@@ -399,7 +391,6 @@ export default function HomePage() {
               events you plan to attend.
             </p>
           </form>
-          {duplicateFound && (
             <div className="mt-8 border-t border-slate-200 pt-7">
               <h3 className="text-lg font-semibold text-slate-900">
                 Already registered? Find your invitation
@@ -464,7 +455,6 @@ export default function HomePage() {
                 </Alert>
               )}
             </div>
-          )}
         </section>
         <footer className="py-7 text-center text-xs text-slate-400">
           NSICON 2026 · Ahmedabad

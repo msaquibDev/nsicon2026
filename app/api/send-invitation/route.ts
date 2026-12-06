@@ -6,6 +6,7 @@ import { getDatabase } from "@/lib/mongodb";
 export const runtime = "nodejs";
 
 const validInvitations = Object.keys(INVITATION_OPTIONS) as InvitationId[];
+let invitationIndexesReady: Promise<void> | undefined;
 
 type RegisteredInvitation = {
   name: string;
@@ -40,6 +41,23 @@ function findRegisteredInvitations(collection: Collection<RegisteredInvitation>,
   if (term.length < 2) return null;
   const escapedName = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return collection.find({ name: new RegExp(`^${escapedName}$`, "i") }).limit(20).toArray();
+}
+
+function ensureInvitationIndexes(collection: Collection<RegisteredInvitation>) {
+  invitationIndexesReady ??= (async () => {
+    const indexes = await collection.indexes();
+    for (const index of indexes) {
+      const isContactIndex = Boolean(index.key?.email || index.key?.whatsapp_number);
+      if (isContactIndex && index.unique && index.name && index.name !== "_id_") {
+        await collection.dropIndex(index.name);
+      }
+    }
+    await collection.createIndex({ qr_code: 1 }, { unique: true, name: "unique_nsicon_invitation_qr" });
+  })().catch((error) => {
+    invitationIndexesReady = undefined;
+    throw error;
+  });
+  return invitationIndexesReady;
 }
 
 async function sendEmail(email: string, name: string, qrValue: string, pdf: Buffer, selected: InvitationId[]) {
@@ -195,22 +213,7 @@ export async function POST(request: NextRequest) {
     if (!selected.length) return NextResponse.json({ error: "Select at least one invitation." }, { status: 400 });
 
     const phone = normalizeWhatsApp(rawPhone);
-    await Promise.all([
-      collection.createIndex({ email: 1 }, { unique: true, name: "unique_nsicon_invitation_email" }),
-      collection.createIndex({ whatsapp_number: 1 }, { unique: true, name: "unique_nsicon_invitation_whatsapp" }),
-      collection.createIndex({ qr_code: 1 }, { unique: true, name: "unique_nsicon_invitation_qr" }),
-    ]);
-    const duplicate = await collection.findOne({ $or: [{ email }, { whatsapp_number: phone }] });
-    if (duplicate) {
-      const matchesEmail = duplicate.email === email;
-      const matchesPhone = duplicate.whatsapp_number === phone;
-      const reason = matchesEmail && matchesPhone
-        ? "This email and WhatsApp number are already registered."
-        : matchesEmail
-          ? "This email is already registered."
-          : "This WhatsApp number is already registered.";
-      return NextResponse.json({ duplicate: true, error: `${reason} Search your registered details below to resend the same invitations.` }, { status: 409 });
-    }
+    await ensureInvitationIndexes(collection);
 
     const counter = await (await getDatabase()).collection<{ _id: string; sequence: number }>("counters").findOneAndUpdate(
       { _id: "nsicon_invitation_code" },
@@ -222,23 +225,16 @@ export async function POST(request: NextRequest) {
     const qrData = buildScanUrl(qrValue, request.nextUrl.origin);
     const pdf = await createInvitationPdf(name, qrData, selected);
 
-    try {
-      await collection.insertOne({
-        name,
-        email,
-        whatsapp_number: phone,
-        selected_events: selected,
-        qr_code: qrValue,
-        status: "issued",
-        checked_in_at: null,
-        created_at: new Date(),
-      });
-    } catch (error) {
-      if (typeof error === "object" && error !== null && "code" in error && error.code === 11000) {
-        return NextResponse.json({ duplicate: true, error: "This email or WhatsApp number is already registered. Search your registered details below to resend the same invitations." }, { status: 409 });
-      }
-      throw error;
-    }
+    await collection.insertOne({
+      name,
+      email,
+      whatsapp_number: phone,
+      selected_events: selected,
+      qr_code: qrValue,
+      status: "issued",
+      checked_in_at: null,
+      created_at: new Date(),
+    });
 
     const emailResult: DeliveryResult["email"] = { sent: false };
     try {
