@@ -1,4 +1,4 @@
-import { Collection } from "mongodb";
+import { Collection, ObjectId } from "mongodb";
 import { NextRequest, NextResponse } from "next/server";
 import { INVITATION_OPTIONS, InvitationId } from "@/lib/invitation-pdf";
 import { createInvitationDeliveryJob } from "@/lib/invitation-delivery";
@@ -18,6 +18,14 @@ type RegisteredInvitation = {
   status: string;
   checked_in_at: Date | null;
   created_at: Date;
+};
+
+type DeliveryTracking = {
+  _id: import("mongodb").ObjectId;
+  status: string;
+  email_status?: string;
+  email_delivery_status?: string;
+  whatsapp?: { sent: number; total: number };
 };
 
 function normalizeWhatsApp(value: string) {
@@ -61,6 +69,21 @@ export async function POST(request: NextRequest) {
     const body = await request.json();
     const collection = (await getDatabase()).collection<RegisteredInvitation>("nsicon_invitations");
 
+    if (body.mode === "status") {
+      const jobId = typeof body.jobId === "string" ? body.jobId : "";
+      if (!/^[a-f\d]{24}$/i.test(jobId)) {
+        return NextResponse.json({ error: "Invitation status is unavailable." }, { status: 400 });
+      }
+      const job = await (await getDatabase()).collection<DeliveryTracking>("nsicon_delivery_jobs")
+        .findOne({ _id: new ObjectId(jobId) });
+      if (!job) return NextResponse.json({ error: "Invitation status is unavailable." }, { status: 404 });
+      return NextResponse.json({
+        status: job.status,
+        emailStatus: job.email_status || (job.email_delivery_status ? "accepted" : undefined),
+        whatsapp: job.whatsapp ? { sent: job.whatsapp.sent, total: job.whatsapp.total } : undefined,
+      });
+    }
+
     if (body.mode === "lookup" || body.mode === "resend") {
       const searchTerm = typeof body.searchTerm === "string" ? body.searchTerm.trim() : "";
       const matches = searchTerm ? await findRegisteredInvitations(collection, searchTerm) : null;
@@ -72,7 +95,6 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ matches: matches.map((invitation) => ({
           id: invitation._id.toString(),
           name: invitation.name,
-          qrCode: invitation.qr_code,
           events: invitation.selected_events.map((id) => INVITATION_OPTIONS[id]?.title || id),
         })) });
       }
@@ -82,12 +104,10 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: "Registration lookup expired. Search for the registration again." }, { status: 409 });
       }
 
-      await createInvitationDeliveryJob(invitation._id, request.nextUrl.origin);
+      const jobId = await createInvitationDeliveryJob(invitation._id, request.nextUrl.origin);
       return NextResponse.json({
         queued: true,
-        email: { sent: false, queued: true },
-        whatsapp: { sent: 0, total: invitation.selected_events.length, queued: true, errors: [] },
-        qrCode: invitation.qr_code,
+        jobId: jobId.toString(),
       }, { status: 202 });
     }
 
@@ -127,16 +147,14 @@ export async function POST(request: NextRequest) {
       created_at: new Date(),
     });
 
-    await createInvitationDeliveryJob(inserted.insertedId, request.nextUrl.origin);
+    const jobId = await createInvitationDeliveryJob(inserted.insertedId, request.nextUrl.origin);
     return NextResponse.json({
       queued: true,
-      email: { sent: false, queued: true },
-      whatsapp: { sent: 0, total: selected.length, queued: true, errors: [] },
-      qrCode: qrValue,
+      jobId: jobId.toString(),
     }, { status: 202 });
   } catch (error) {
-    console.error("Invitation delivery failed:", error);
-    return NextResponse.json({ error: error instanceof Error ? error.message : "Invitation delivery failed." }, { status: 500 });
+    console.error("Invitation submission failed:", error);
+    return NextResponse.json({ error: "We couldn't process your invitation. Please try again." }, { status: 500 });
   }
 }
 

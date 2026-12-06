@@ -1,7 +1,7 @@
 "use client";
 
 import Image from "next/image";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -29,17 +29,81 @@ const options = [
 ] as const;
 
 type DeliveryResult = {
-  email: { sent: boolean; queued?: boolean; error?: string };
-  whatsapp: { sent: number; total: number; queued?: boolean; errors: string[] };
-  qrCode?: string;
+  email: { sent: boolean };
+  whatsapp: { sent: number; total: number };
 };
 
 type LookupResult = {
   id: string;
   name: string;
   events: string[];
-  qrCode: string;
 };
+
+const genericSubmitError = "We couldn't process your invitation. Please try again.";
+class DeliveryRejectedError extends Error {}
+const allowedValidationErrors = new Set([
+  "Enter a name of 1 to 100 characters.",
+  "Enter a valid email address.",
+  "Enter 5 to 15 digits for your WhatsApp number, without the country code.",
+  "Select at least one invitation.",
+]);
+
+async function readJson(response: Response) {
+  try {
+    return await response.json() as Record<string, unknown>;
+  } catch {
+    return {};
+  }
+}
+
+async function waitForEmailAcceptance(jobId: string) {
+  const deadline = Date.now() + 120_000;
+  while (Date.now() < deadline) {
+    const response = await fetch("/api/send-invitation", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode: "status", jobId }),
+    });
+    const data = await readJson(response);
+    if (!response.ok) throw new Error(genericSubmitError);
+
+    if (data.emailStatus === "accepted") {
+      const whatsapp = data.whatsapp as { sent?: number; total?: number } | undefined;
+      return {
+        email: { sent: true },
+        whatsapp: { sent: whatsapp?.sent || 0, total: whatsapp?.total || 0 },
+      } satisfies DeliveryResult;
+    }
+    if (data.emailStatus === "failed" || (data.status === "failed" && !data.emailStatus)) {
+      throw new DeliveryRejectedError(genericSubmitError);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  throw new Error(genericSubmitError);
+}
+
+async function submitAndConfirm(
+  payload: Record<string, unknown>,
+  existingJobId: string | null,
+  onJobCreated: (jobId: string) => void,
+) {
+  if (existingJobId) return waitForEmailAcceptance(existingJobId);
+  const response = await fetch("/api/send-invitation", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await readJson(response);
+  if (!response.ok) {
+    const message = typeof data.error === "string" && allowedValidationErrors.has(data.error)
+      ? data.error
+      : genericSubmitError;
+    throw new Error(message);
+  }
+  if (typeof data.jobId !== "string") throw new Error(genericSubmitError);
+  onJobCreated(data.jobId);
+  return waitForEmailAcceptance(data.jobId);
+}
 
 export default function HomePage() {
   const [form, setForm] = useState({ name: "", email: "", whatsapp: "" });
@@ -53,6 +117,11 @@ export default function HomePage() {
   const [lookupLoading, setLookupLoading] = useState(false);
   const [resending, setResending] = useState(false);
   const [resendResult, setResendResult] = useState<DeliveryResult | null>(null);
+  const submittingRef = useRef(false);
+  const [pendingJobId, setPendingJobId] = useState<string | null>(null);
+  const pendingJobIdRef = useRef<string | null>(null);
+  const [pendingResend, setPendingResend] = useState<{ registrationId: string; jobId: string } | null>(null);
+  const pendingResendRef = useRef<{ registrationId: string; jobId: string } | null>(null);
 
   const toggleOption = (id: string) => {
     setSelected((current) =>
@@ -65,6 +134,7 @@ export default function HomePage() {
 
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (submittingRef.current) return;
     setError("");
     setResult(null);
     setLookups(null);
@@ -74,27 +144,30 @@ export default function HomePage() {
       return;
     }
 
+    submittingRef.current = true;
     setLoading(true);
     try {
-      const response = await fetch("/api/send-invitation", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...form, selected }),
-      });
-      const data = await response.json();
-      if (!response.ok && !data.email?.sent) {
-        throw new Error(
-          data.error || "We couldn't send the invitation. Please try again.",
-        );
-      }
-      setResult(data as DeliveryResult);
-    } catch (submitError) {
-      setError(
-        submitError instanceof Error
-          ? submitError.message
-          : "Something went wrong. Please try again.",
+      const confirmed = await submitAndConfirm(
+        { ...form, selected },
+        pendingJobIdRef.current,
+        (jobId) => {
+          pendingJobIdRef.current = jobId;
+          setPendingJobId(jobId);
+        },
       );
+      pendingJobIdRef.current = null;
+      setPendingJobId(null);
+      setResult(confirmed);
+      setForm({ name: "", email: "", whatsapp: "" });
+      setSelected([]);
+    } catch (submitError) {
+      if (submitError instanceof DeliveryRejectedError) {
+        pendingJobIdRef.current = null;
+        setPendingJobId(null);
+      }
+      setError(submitError instanceof Error ? submitError.message : genericSubmitError);
     } finally {
+      submittingRef.current = false;
       setLoading(false);
     }
   };
@@ -129,27 +202,31 @@ export default function HomePage() {
   const handleResend = async (registration: LookupResult) => {
     setLookupError("");
     setResendResult(null);
+    if (submittingRef.current) return;
+    if (pendingResendRef.current && pendingResendRef.current.registrationId !== registration.id) return;
+    submittingRef.current = true;
     setResending(true);
     try {
-      const response = await fetch("/api/send-invitation", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+      const confirmed = await submitAndConfirm({
           mode: "resend",
           searchTerm,
           registrationId: registration.id,
-        }),
+      }, pendingResendRef.current?.jobId || null, (jobId) => {
+        const pending = { registrationId: registration.id, jobId };
+        pendingResendRef.current = pending;
+        setPendingResend(pending);
       });
-      const data = await response.json();
-      if (!response.ok && !data.email?.sent && !data.whatsapp?.sent) {
-        throw new Error(data.error || "We couldn't resend the invitation.");
-      }
-      setResendResult(data as DeliveryResult);
+      pendingResendRef.current = null;
+      setPendingResend(null);
+      setResendResult(confirmed);
     } catch (resendError) {
-      setLookupError(
-        resendError instanceof Error ? resendError.message : "Resend failed.",
-      );
+      if (resendError instanceof DeliveryRejectedError) {
+        pendingResendRef.current = null;
+        setPendingResend(null);
+      }
+      setLookupError(resendError instanceof Error ? resendError.message : genericSubmitError);
     } finally {
+      submittingRef.current = false;
       setResending(false);
     }
   };
@@ -211,6 +288,7 @@ export default function HomePage() {
                   id="full-name"
                   autoComplete="name"
                   value={form.name}
+                  disabled={loading || pendingJobId !== null}
                   onChange={(event) =>
                     setForm({ ...form, name: event.target.value })
                   }
@@ -236,6 +314,7 @@ export default function HomePage() {
                   type="email"
                   autoComplete="email"
                   value={form.email}
+                  disabled={loading || pendingJobId !== null}
                   onChange={(event) =>
                     setForm({ ...form, email: event.target.value })
                   }
@@ -264,6 +343,7 @@ export default function HomePage() {
                   inputMode="numeric"
                   autoComplete="off"
                   value={form.whatsapp}
+                  disabled={loading || pendingJobId !== null}
                   onChange={(event) =>
                     setForm({
                       ...form,
@@ -301,6 +381,7 @@ export default function HomePage() {
                         type="checkbox"
                         checked={checked}
                         onChange={() => toggleOption(id)}
+                        disabled={loading || pendingJobId !== null}
                         className="mt-1 h-4 w-4 accent-[#526aa7]"
                       />
                       <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white text-[#526aa7] shadow-sm ring-1 ring-slate-200">
@@ -332,61 +413,35 @@ export default function HomePage() {
               </Alert>
             )}
             {result && (
-              <Alert
-                className={`rounded-xl ${result.email.sent && result.whatsapp.sent === result.whatsapp.total ? "border-green-200 bg-green-50 text-green-900" : "border-amber-200 bg-amber-50 text-amber-950"}`}
-              >
+              <Alert className="rounded-xl border-green-200 bg-green-50 text-green-900">
                 <AlertDescription>
-                  <p className="font-semibold">
-                    {result.email.sent
-                      ? "Your invitation is on its way by email."
-                      : result.email.queued
-                        ? "Your invitation is queued for email delivery."
-                      : "Email delivery needs attention."}
+                  <p className="font-semibold">Your invitation has been successfully submitted for email delivery!</p>
+                  {result.whatsapp.total > 0 && result.whatsapp.sent === result.whatsapp.total && (
+                    <p className="mt-1">WhatsApp notification has also been queued.</p>
+                  )}
+                  <p className="mt-2 leading-6">
+                    Please wait a few minutes for the email to arrive. If you don't receive it immediately, check your Spam folder and wait a little longer. Please do not click the Send button repeatedly, as this may result in duplicate invitations.
                   </p>
-                  {result.email.error && (
-                    <p className="mt-1">Email: {result.email.error}</p>
-                  )}
-                  {result.whatsapp.queued ? (
-                    <p className="mt-1">WhatsApp delivery is queued.</p>
-                  ) : result.whatsapp.sent === result.whatsapp.total ? (
-                    <p className="mt-1">
-                      All {result.whatsapp.total} selected invitation
-                      {result.whatsapp.total === 1 ? "" : "s"} were sent to
-                      WhatsApp.
-                    </p>
-                  ) : (
-                    <p className="mt-1">
-                      WhatsApp:{" "}
-                      {result.whatsapp.errors.join(" ") ||
-                        `${result.whatsapp.sent} of ${result.whatsapp.total} invitations sent.`}
-                    </p>
-                  )}
-                  {result.qrCode && (
-                    <p className="mt-2 font-mono text-xs">
-                      Entry code: {result.qrCode}
-                    </p>
-                  )}
                 </AlertDescription>
               </Alert>
             )}
 
             <Button
               type="submit"
-              disabled={loading}
+              disabled={loading || resending}
               className="h-13 w-full rounded-xl bg-[#4663a8] py-6 text-base font-semibold text-white shadow-sm transition hover:bg-[#3b5594] disabled:opacity-60"
             >
               {loading ? (
                 <>
                   <Loader2 className="mr-2 h-5 w-5 animate-spin" />
-                  Saving your registration…
+                  Sending Invitation...
                 </>
               ) : (
                 <>
                   <QrCode className="mr-2 h-5 w-5" />
-                  Send{" "}
-                  {selected.length
+                  {pendingJobId ? "Check invitation status" : <>Send{" "}{selected.length
                     ? `${selected.length} selected invitation${selected.length === 1 ? "" : "s"}`
-                    : "my invitation"}
+                    : "my invitation"}</>}
                 </>
               )}
             </Button>
@@ -435,30 +490,26 @@ export default function HomePage() {
                 <div key={lookup.id} className="mt-4 rounded-2xl border border-blue-100 bg-blue-50/60 p-4">
                   <p className="font-semibold text-slate-900">{lookup.name}</p>
                   <p className="mt-1 text-sm text-slate-600">Registered for: {lookup.events.join(", ")}</p>
-                  <p className="mt-2 font-mono text-xs text-slate-500">Entry code: {lookup.qrCode}</p>
                   <Button
                     type="button"
                     onClick={() => handleResend(lookup)}
-                    disabled={resending}
+                    disabled={resending || loading || Boolean(pendingResend && pendingResend.registrationId !== lookup.id)}
                     className="mt-4 w-full rounded-xl bg-[#4663a8] hover:bg-[#3b5594]"
                   >
-                    {resending ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" />Resending…</> : "Resend to my registered email and WhatsApp"}
+                    {resending ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" />Sending Invitation...</> : pendingResend?.registrationId === lookup.id ? "Check delivery status" : "Resend to my registered email and WhatsApp"}
                   </Button>
                 </div>
               ))}
               {resendResult && (
                 <Alert className="mt-4 rounded-xl border-green-200 bg-green-50 text-green-900">
                   <AlertDescription>
-                    {resendResult.email.sent
-                      ? "Invitation email resent."
-                      : resendResult.email.queued
-                        ? "Invitation email queued for delivery."
-                        : `Email: ${resendResult.email.error || "not sent."}`} {" "}
-                    {resendResult.whatsapp.queued
-                      ? "WhatsApp delivery queued."
-                      : resendResult.whatsapp.sent === resendResult.whatsapp.total
-                      ? "WhatsApp invitation(s) resent."
-                      : `WhatsApp: ${resendResult.whatsapp.errors.join(" ")}`}
+                    <p className="font-semibold">Your invitation has been successfully submitted for email delivery!</p>
+                    {resendResult.whatsapp.total > 0 && resendResult.whatsapp.sent === resendResult.whatsapp.total && (
+                      <p className="mt-1">WhatsApp notification has also been queued.</p>
+                    )}
+                    <p className="mt-2 leading-6">
+                      Please wait a few minutes for the email to arrive. If you don't receive it immediately, check your Spam folder and wait a little longer. Please do not click the Send button repeatedly, as this may result in duplicate invitations.
+                    </p>
                   </AlertDescription>
                 </Alert>
               )}
