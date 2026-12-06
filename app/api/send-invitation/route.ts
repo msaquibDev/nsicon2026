@@ -117,10 +117,11 @@ async function sendWhatsApp(phone: string, name: string, selected: InvitationId[
     return {
       sent,
       total: selected.length,
-      errors: ["WhatsApp delivery needs AISENSY_API_KEY and a live AISENSY_CAMPAIGN_NAME."],
+      errors: ["WhatsApp delivery is temporarily unavailable. Please try again later."],
     };
   }
 
+  let failed = 0;
   for (const invitation of selected) {
     try {
       const base = process.env.NEXTAUTH_URL || origin;
@@ -146,9 +147,13 @@ async function sendWhatsApp(phone: string, name: string, selected: InvitationId[
         throw new Error(`AiSensy returned ${response.status}${detail ? `: ${detail.slice(0, 200)}` : "."}`);
       }
       sent += 1;
-    } catch (error) {
-      errors.push(`${INVITATION_OPTIONS[invitation].title}: ${error instanceof Error ? error.message : "send failed."}`);
+    } catch {
+      failed += 1;
     }
+  }
+
+  if (failed) {
+    errors.push(`${failed} WhatsApp invitation${failed === 1 ? " could" : "s could"} not be delivered. Please try again later.`);
   }
 
   return { sent, total: selected.length, errors };
