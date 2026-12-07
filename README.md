@@ -17,7 +17,7 @@ A Next.js application with NextAuth for managing digital badges for AOICON 2026 
 Copy the `.env.local` file and fill in the following credentials:
 
 ```env
-MONGODB_URI=mongodb+srv://mn7331131070_db_user:46X5F4Pl2GpdlBeE@aoiconreg.hpdoot4.mongodb.net/
+MONGODB_URI=your_mongodb_connection_string
 MONGODB_DB=aoiconreg
 
 NEXTAUTH_URL=http://localhost:3000
@@ -114,6 +114,7 @@ AISENSY_API_URL=https://backend.aisensy.com/campaign/t1/api/v2
 AISENSY_API_KEY=your_aisensy_api_campaign_key
 AISENSY_CAMPAIGN_NAME=your_live_campaign_name
 AISENSY_DIAGNOSTIC_TOKEN=generate_a_long_random_secret
+AISENSY_BULK_SEND_TOKEN=generate_a_separate_long_random_secret
 ```
 
 The app sends four body parameters matching the supplied template, in this order:
@@ -142,6 +143,10 @@ Content-Type: application/json
 ```
 
 Allowed event values are `banquet`, `gala`, and `inaugural`. The route requires the event to be selected on that registration. Provider diagnostics are written to server logs with the destination masked and sensitive values removed from the response body. Never place the diagnostic token or AiSensy API key in browser code or query strings.
+
+### Protected WhatsApp bulk send
+
+The protected `POST /api/admin/whatsapp-bulk` endpoint sends WhatsApp invitations only; it does not call ZeptoMail. It tests one eligible registration first and continues only after AiSensy accepts that registration's selected event messages. It skips invalid Indian phone values and active delivery jobs. Each bulk run has a versioned ID and per-registration states in `nsicon_whatsapp_bulk_deliveries` to prevent duplicate sends within that run. Check progress with `GET /api/admin/whatsapp-bulk` using the same bearer token. Configure `AISENSY_BULK_SEND_TOKEN` in the deployment environment before using this endpoint.
 
 ## How It Works
 

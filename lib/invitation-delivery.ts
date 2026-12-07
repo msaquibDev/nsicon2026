@@ -409,8 +409,8 @@ async function sendWhatsApp(registration: Registration, origin: string, jobId: O
       // This ordering matches the supplied approved template:
       // Dear {{1}}, Greetings from {{2}}, see your {{3}} attached, Thanks {{4}}.
       const eventCategory = invitation === "banquet"
-        ? "Banquet Dinner"
-        : INVITATION_OPTIONS[invitation].title;
+        ? "Banquet Dinner Invitation"
+        : `${INVITATION_OPTIONS[invitation].title} Invitation`;
       const templateParams = [
         registration.name, // {{1}} Invitee name
         "NSICON 2026", // {{2}} Greeting organization
@@ -499,6 +499,14 @@ async function sendWhatsApp(registration: Registration, origin: string, jobId: O
     total: results.length,
     errors: failed ? [`${failed} WhatsApp invitation${failed === 1 ? " could" : "s could"} not be delivered. Please try again later.`] : [],
   };
+}
+
+export function sendWhatsAppForBulk(registration: Registration, origin: string) {
+  const normalizedRegistration = {
+    ...registration,
+    selected_events: normalizeInvitationIds(registration),
+  };
+  return sendWhatsApp(normalizedRegistration, origin, new ObjectId());
 }
 
 export async function sendSingleWhatsAppDiagnostic(registration: Registration, origin: string, invitation: InvitationId) {
