@@ -4,6 +4,7 @@ import { createInvitationPdf, INVITATION_OPTIONS, InvitationId, sealInvitationLi
 import { getDatabase } from "@/lib/mongodb";
 
 const INVITATION_CC_ADDRESS = "nsicon2026@gmail.com";
+const EMAIL_INVITATION_PAGES: InvitationId[] = ["inaugural", "gala", "banquet"];
 
 export type Registration = {
   _id: ObjectId;
@@ -185,6 +186,16 @@ function sanitizeAiSensyResponse(responseText: string, sensitiveValues: string[]
   }
 }
 
+function getAiSensyTraceId(responseText: string) {
+  try {
+    const response = JSON.parse(responseText) as Record<string, unknown>;
+    const traceId = response.aisTraceId ?? response.traceId ?? response.trace_id;
+    return typeof traceId === "string" ? traceId.slice(0, 160) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function toAiSensyDestination(storedNumber: string) {
   const digits = storedNumber.replace(/\D/g, "");
   if (digits.length === 10) return `91${digits}`;
@@ -193,6 +204,7 @@ function toAiSensyDestination(storedNumber: string) {
 }
 
 const AISENSY_API_V2_URL = "https://backend.aisensy.com/campaign/t1/api/v2";
+const AISENSY_CAMPAIGN_REQUIRED = "invitation";
 
 function maskDestination(destination: string) {
   return `${destination.slice(0, 2)}${"*".repeat(Math.max(0, destination.length - 6))}${destination.slice(-4)}`;
@@ -211,6 +223,16 @@ async function sendWhatsApp(registration: Registration, origin: string, jobId: O
     });
     return { sent: 0, total: registration.selected_events.length, errors: ["WhatsApp delivery is temporarily unavailable."] };
   }
+  if (campaignName !== AISENSY_CAMPAIGN_REQUIRED) {
+    logDelivery("aisensy_configuration_invalid", {
+      jobId: jobId.toString(),
+      diagnostic,
+      campaignName,
+      expectedCampaignName: AISENSY_CAMPAIGN_REQUIRED,
+      reason: "unexpected_campaign_name",
+    });
+    return { sent: 0, total: registration.selected_events.length, errors: ["WhatsApp delivery is temporarily unavailable."] };
+  }
 
   let endpointUrl: URL;
   try {
@@ -221,7 +243,7 @@ async function sendWhatsApp(registration: Registration, origin: string, jobId: O
   }
   const normalizedPath = endpointUrl.pathname.replace(/\/$/, "");
   const endpoint = `${endpointUrl.origin}${normalizedPath}`;
-  if (endpointUrl.protocol !== "https:" || endpointUrl.hostname !== "backend.aisensy.com" || normalizedPath !== "/campaign/t1/api/v2") {
+  if (endpointUrl.protocol !== "https:" || endpointUrl.hostname !== "backend.aisensy.com" || normalizedPath !== "/campaign/t1/api/v2" || endpointUrl.search || endpointUrl.hash) {
     logDelivery("aisensy_configuration_invalid", {
       jobId: jobId.toString(),
       diagnostic,
@@ -248,6 +270,17 @@ async function sendWhatsApp(registration: Registration, origin: string, jobId: O
     const startedAt = Date.now();
     try {
       const base = process.env.NEXTAUTH_URL || origin;
+      const publicBase = new URL(base);
+      if (publicBase.protocol !== "https:" || /^(localhost|127\.|0\.0\.0\.0|\[::1\])$/i.test(publicBase.hostname)) {
+        logDelivery("aisensy_image_preflight_failed", {
+          jobId: jobId.toString(),
+          event: invitation,
+          diagnostic,
+          campaignName,
+          reason: "public_https_origin_required",
+        });
+        return false;
+      }
       const qrData = new URL(`/scan?code=${encodeURIComponent(registration.qr_code)}`, base).toString();
       const token = sealInvitationLink({
         name: registration.name,
@@ -257,12 +290,54 @@ async function sendWhatsApp(registration: Registration, origin: string, jobId: O
         expiresAt: Date.now() + 14 * 24 * 60 * 60 * 1000,
       });
       const mediaUrl = new URL(`/api/invitation-image?token=${encodeURIComponent(token)}`, base).toString();
+      const filename = `NSICON-2026-${invitation}.jpg`;
+      if (!filename.toLowerCase().endsWith(".jpg") || new URL(mediaUrl).protocol !== "https:") {
+        logDelivery("aisensy_image_preflight_failed", {
+          jobId: jobId.toString(),
+          event: invitation,
+          diagnostic,
+          campaignName,
+          reason: "invalid_media_url_or_filename",
+        });
+        return false;
+      }
+      const imageResponse = await fetch(mediaUrl, {
+        method: "GET",
+        headers: { Accept: "image/jpeg" },
+        signal: AbortSignal.timeout(15000),
+      });
+      const imageContentType = imageResponse.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+      const imageBytes = Buffer.from(await imageResponse.arrayBuffer());
+      const isJpeg = imageBytes.length >= 3 && imageBytes[0] === 0xff && imageBytes[1] === 0xd8 && imageBytes[2] === 0xff;
+      if (!imageResponse.ok || imageContentType !== "image/jpeg" || !isJpeg) {
+        logDelivery("aisensy_image_preflight_failed", {
+          jobId: jobId.toString(),
+          event: invitation,
+          diagnostic,
+          campaignName,
+          httpStatus: imageResponse.status,
+          contentType: imageContentType || "missing",
+          imageBytes: imageBytes.length,
+          reason: !imageResponse.ok ? "image_url_not_accessible" : imageContentType !== "image/jpeg" ? "unexpected_content_type" : "invalid_jpeg_data",
+        });
+        return false;
+      }
+      logDelivery("aisensy_image_preflight_succeeded", {
+        jobId: jobId.toString(),
+        event: invitation,
+        diagnostic,
+        campaignName,
+        httpStatus: imageResponse.status,
+        contentType: imageContentType,
+        imageBytes: imageBytes.length,
+        filename,
+      });
       // This ordering matches the supplied approved template:
       // Dear {{1}}, Greetings from {{2}}, see your {{3}} attached, Thanks {{4}}.
       const templateParams = [
         registration.name, // {{1}} Invitee name
         "NSICON 2026", // {{2}} Greeting organization
-        INVITATION_OPTIONS[invitation].title, // {{3}} Selected invitation category
+        "Invitation", // {{3}} Approved template copy: "Please see your {{3}} attached."
         "NSICON 2026", // {{4}} Signature organization
       ];
       const payload = {
@@ -272,7 +347,7 @@ async function sendWhatsApp(registration: Registration, origin: string, jobId: O
         userName: registration.name,
         source: "NSICON 2026 invitations",
         templateParams,
-        media: { url: mediaUrl, filename: `NSICON-2026-${invitation}.jpg` },
+        media: { url: mediaUrl, filename },
       };
       const requestLog = {
         jobId: jobId.toString(),
@@ -296,13 +371,34 @@ async function sendWhatsApp(registration: Registration, origin: string, jobId: O
       const responseText = await response.text();
       const responseDurationMs = Date.now() - startedAt;
       const safeBody = sanitizeAiSensyResponse(responseText, [apiKey, destination, registration.whatsapp_number, registration.name, registration.email, registration.qr_code, mediaUrl, token]);
+      const providerTraceId = getAiSensyTraceId(responseText);
       logDelivery("aisensy_response_received", {
         ...requestLog,
         httpStatus: response.status,
         durationMs: responseDurationMs,
+        providerTraceId,
         providerResponseBody: safeBody,
       });
-      if (!response.ok) return false;
+      if (!response.ok) {
+        const normalizedResponse = safeBody.toLowerCase();
+        const failureType = normalizedResponse.includes("no plan active on assistant")
+          ? "subscription_or_assistant_configuration_requires_verification"
+          : normalizedResponse.includes("api key") || normalizedResponse.includes("apikey")
+            ? "api_key_rejected"
+            : normalizedResponse.includes("campaign") && /(live|active|not found|invalid)/.test(normalizedResponse)
+              ? "campaign_status_or_configuration_rejected"
+              : normalizedResponse.includes("parameter") || normalizedResponse.includes("template")
+                ? "template_parameters_or_configuration_rejected"
+                : "provider_rejected_request";
+        logDelivery("aisensy_request_rejected", {
+          ...requestLog,
+          httpStatus: response.status,
+          durationMs: responseDurationMs,
+          providerTraceId,
+          failureType,
+        });
+        return false;
+      }
       return true;
     } catch (error) {
       logDelivery("aisensy_request_failed", {
@@ -359,7 +455,7 @@ export async function processInvitationDeliveryJob(jobId: string) {
   const emailTask = (async () => {
     let pdf: Buffer;
     try {
-      pdf = await createInvitationPdf(registration.name, qrData, registration.selected_events);
+      pdf = await createInvitationPdf(registration.name, qrData, EMAIL_INVITATION_PAGES);
     } catch (error) {
       logDelivery("invitation_pdf_failed", {
         jobId,
@@ -367,7 +463,7 @@ export async function processInvitationDeliveryJob(jobId: string) {
       });
       throw new Error("Invitation PDF generation failed.");
     }
-    logDelivery("invitation_pdf_ready", { jobId, pdfBytes: pdf.byteLength, events: registration.selected_events.length });
+    logDelivery("invitation_pdf_ready", { jobId, pdfBytes: pdf.byteLength, events: EMAIL_INVITATION_PAGES.length });
     return sendEmail(registration, pdf, job._id);
   })();
 
