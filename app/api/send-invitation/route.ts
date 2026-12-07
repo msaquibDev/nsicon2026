@@ -1,6 +1,6 @@
 import { Collection, ObjectId } from "mongodb";
 import { NextRequest, NextResponse } from "next/server";
-import { INVITATION_OPTIONS, InvitationId } from "@/lib/invitation-pdf";
+import { createInvitationPdf, INVITATION_OPTIONS, InvitationId } from "@/lib/invitation-pdf";
 import { createInvitationDeliveryJob, scheduleInvitationDeliveryJob } from "@/lib/invitation-delivery";
 import { getDatabase } from "@/lib/mongodb";
 
@@ -69,6 +69,29 @@ export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
     const collection = (await getDatabase()).collection<RegisteredInvitation>("nsicon_invitations");
+
+    if (body.mode === "download") {
+      const searchTerm = typeof body.searchTerm === "string" ? body.searchTerm.trim() : "";
+      const registrationId = typeof body.registrationId === "string" ? body.registrationId : "";
+      if (!searchTerm || !ObjectId.isValid(registrationId)) {
+        return NextResponse.json({ error: "Search for your registration again to download the invitation." }, { status: 400 });
+      }
+      const matches = await findRegisteredInvitations(collection, searchTerm);
+      const invitation = matches?.find((record) => record._id.toString() === registrationId);
+      if (!invitation) {
+        return NextResponse.json({ error: "Registration not found. Search again to download the invitation." }, { status: 404 });
+      }
+
+      const qrData = new URL(`/scan?code=${encodeURIComponent(invitation.qr_code)}`, process.env.NEXTAUTH_URL || request.nextUrl.origin).toString();
+      const pdf = await createInvitationPdf(invitation.name, qrData, invitation.selected_events);
+      return new NextResponse(pdf, {
+        headers: {
+          "Content-Type": "application/pdf",
+          "Content-Disposition": "attachment; filename=\"NSICON-2026-Invitation.pdf\"",
+          "Cache-Control": "no-store",
+        },
+      });
+    }
 
     if (body.mode === "status") {
       const jobId = typeof body.jobId === "string" ? body.jobId : "";

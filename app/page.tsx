@@ -5,7 +5,7 @@ import { useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Check, Loader2, Mail, QrCode, Utensils, Wine } from "lucide-react";
+import { Check, Download, Loader2, Mail, QrCode, Utensils, Wine } from "lucide-react";
 
 const options = [
   {
@@ -123,6 +123,8 @@ export default function HomePage() {
   const [lookupError, setLookupError] = useState("");
   const [lookupLoading, setLookupLoading] = useState(false);
   const [resending, setResending] = useState(false);
+  const [resendingRegistrationId, setResendingRegistrationId] = useState<string | null>(null);
+  const [downloadingRegistrationId, setDownloadingRegistrationId] = useState<string | null>(null);
   const [resendResult, setResendResult] = useState<DeliveryResult | null>(null);
   const submittingRef = useRef(false);
   const [pendingJobId, setPendingJobId] = useState<string | null>(null);
@@ -225,6 +227,7 @@ export default function HomePage() {
       return;
     submittingRef.current = true;
     setResending(true);
+    setResendingRegistrationId(registration.id);
     try {
       const confirmed = await submitAndConfirm(
         {
@@ -253,6 +256,49 @@ export default function HomePage() {
     } finally {
       submittingRef.current = false;
       setResending(false);
+      setResendingRegistrationId(null);
+    }
+  };
+
+  const handleDownload = async (registration: LookupResult) => {
+    setLookupError("");
+    setDownloadingRegistrationId(registration.id);
+    try {
+      const response = await fetch("/api/send-invitation", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode: "download",
+          searchTerm,
+          registrationId: registration.id,
+        }),
+      });
+      if (!response.ok) {
+        const data = await readJson(response);
+        throw new Error(
+          response.status === 404 && typeof data.error === "string"
+            ? data.error
+            : "We couldn't download your invitation. Please try again.",
+        );
+      }
+
+      const pdf = await response.blob();
+      const downloadUrl = URL.createObjectURL(pdf);
+      const link = document.createElement("a");
+      link.href = downloadUrl;
+      link.download = "NSICON-2026-Invitation.pdf";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
+    } catch (downloadError) {
+      setLookupError(
+        downloadError instanceof Error
+          ? downloadError.message
+          : "We couldn't download your invitation. Please try again.",
+      );
+    } finally {
+      setDownloadingRegistrationId(null);
     }
   };
 
@@ -537,30 +583,56 @@ export default function HomePage() {
                   <p className="mt-1 text-sm text-slate-600">
                     Registered for: {lookup.events.join(", ")}
                   </p>
-                  <Button
-                    type="button"
-                    onClick={() => handleResend(lookup)}
-                    disabled={
-                      resending ||
-                      loading ||
-                      Boolean(
-                        pendingResend &&
-                        pendingResend.registrationId !== lookup.id,
-                      )
-                    }
-                    className="mt-4 w-full rounded-xl bg-[#4663a8] hover:bg-[#3b5594]"
-                  >
-                    {resending ? (
-                      <>
-                        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                        Sending Invitation...
-                      </>
-                    ) : pendingResend?.registrationId === lookup.id ? (
-                      "Check delivery status"
-                    ) : (
-                      "Resend to my registered email and WhatsApp"
-                    )}
-                  </Button>
+                  <div className="mt-4 grid gap-2 sm:grid-cols-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => handleDownload(lookup)}
+                      disabled={
+                        downloadingRegistrationId !== null ||
+                        resending ||
+                        loading
+                      }
+                      className="w-full rounded-xl border-[#4663a8] text-[#4663a8] hover:bg-blue-50"
+                    >
+                      {downloadingRegistrationId === lookup.id ? (
+                        <>
+                          <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                          Preparing PDF...
+                        </>
+                      ) : (
+                        <>
+                          <Download className="mr-2 h-4 w-4" />
+                          Download invitation PDF
+                        </>
+                      )}
+                    </Button>
+                    <Button
+                      type="button"
+                      onClick={() => handleResend(lookup)}
+                      disabled={
+                        resending ||
+                        loading ||
+                        downloadingRegistrationId !== null ||
+                        Boolean(
+                          pendingResend &&
+                          pendingResend.registrationId !== lookup.id,
+                        )
+                      }
+                      className="w-full rounded-xl bg-[#4663a8] hover:bg-[#3b5594]"
+                    >
+                      {resending && resendingRegistrationId === lookup.id ? (
+                        <>
+                          <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                          Sending Invitation...
+                        </>
+                      ) : pendingResend?.registrationId === lookup.id ? (
+                        "Check delivery status"
+                      ) : (
+                        "Resend to my registered email and WhatsApp"
+                      )}
+                    </Button>
+                  </div>
                 </div>
               ))}
               {resendResult && (
