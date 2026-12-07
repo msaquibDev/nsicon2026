@@ -7,6 +7,12 @@ import { getDatabase } from "@/lib/mongodb";
 
 const INVITATION_CC_ADDRESS = "nsicon2026@gmail.com";
 const EMAIL_INVITATION_PAGES: InvitationId[] = ["inaugural", "gala", "banquet"];
+const EMAIL_EVENT_ORDER: InvitationId[] = ["banquet", "gala", "inaugural"];
+const EMAIL_EVENT_LABELS: Record<InvitationId, string> = {
+  banquet: "10-Dec: Banquet Dinner",
+  gala: "11-Dec: Gala Dinner",
+  inaugural: "12-Dec: Inaugural Dinner",
+};
 
 export type Registration = {
   _id: ObjectId;
@@ -48,6 +54,15 @@ function delay(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function sanitizeZeptoMessage(message: string, sensitiveValues: string[]) {
+  return sensitiveValues
+    .filter(Boolean)
+    .reduce((safe, sensitive) => safe.split(sensitive).join("[redacted]"), message)
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, "[redacted-email]")
+    .replace(/\+?\d[\d\s().-]{8,}\d/g, "[redacted-phone]")
+    .slice(0, 500);
+}
+
 async function sendEmail(registration: Registration, pdf: Buffer, jobId: ObjectId) {
   const endpoint = process.env.ZEPTO_URL;
   const token = process.env.ZEPTO_TOKEN;
@@ -59,7 +74,10 @@ async function sendEmail(registration: Registration, pdf: Buffer, jobId: ObjectI
   if (templateKey && /\/email\/?$/.test(requestUrl.pathname)) {
     requestUrl.pathname = requestUrl.pathname.replace(/\/email\/?$/, "/email/template");
   }
-  const eventNames = registration.selected_events.map((id) => INVITATION_OPTIONS[id].title).join(", ");
+  const eventNames = EMAIL_EVENT_ORDER
+    .filter((id) => registration.selected_events.includes(id))
+    .map((id) => EMAIL_EVENT_LABELS[id])
+    .join(", ");
   const payload = {
     client_reference: jobId.toString(),
     from: { address: sender, name: "NSICON 2026" },
@@ -112,16 +130,39 @@ async function sendEmail(registration: Registration, pdf: Buffer, jobId: ObjectI
 
     let result: ZeptoResponse = {};
     const responseText = await response.text();
+    let providerMessages: string[] = [];
     try {
       result = responseText ? JSON.parse(responseText) as ZeptoResponse : {};
+      providerMessages = [
+        result.message,
+        ...(result.data || []).map((item) => item.message),
+      ].filter((message): message is string => Boolean(message))
+        .map((message) => sanitizeZeptoMessage(message, [
+          token,
+          sender,
+          registration.name,
+          registration.email,
+          registration.whatsapp_number,
+          registration.qr_code,
+        ]));
     } catch {
-      // Keep invalid provider responses out of application logs.
+      if (responseText) {
+        providerMessages = [sanitizeZeptoMessage(responseText, [
+          token,
+          sender,
+          registration.name,
+          registration.email,
+          registration.whatsapp_number,
+          registration.qr_code,
+        ])];
+      }
     }
     const requestId = result.request_id;
     logDelivery("zeptomail_response_received", {
       jobId: jobId.toString(),
       httpStatus: response.status,
       providerCode: result.data?.[0]?.code,
+      providerMessages,
       durationMs: Date.now() - startedAt,
       attempt,
       requestId,
