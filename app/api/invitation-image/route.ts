@@ -1,0 +1,23 @@
+import { NextRequest, NextResponse } from "next/server";
+import { createInvitationImage } from "@/lib/invitation-image";
+import { openInvitationLink } from "@/lib/invitation-pdf";
+
+export const runtime = "nodejs";
+
+export async function GET(request: NextRequest) {
+  try {
+    const token = request.nextUrl.searchParams.get("token");
+    if (!token) return NextResponse.json({ error: "Invitation link is missing." }, { status: 400 });
+    const invitation = openInvitationLink(token);
+    const image = await createInvitationImage(invitation.name, invitation.qrData, invitation.invitation);
+    return new NextResponse(new Uint8Array(image), {
+      headers: {
+        "Content-Type": "image/jpeg",
+        "Content-Disposition": `inline; filename="NSICON-2026-${invitation.invitation}.jpg"`,
+        "Cache-Control": "private, no-store, max-age=0",
+      },
+    });
+  } catch {
+    return NextResponse.json({ error: "This invitation image link is invalid or has expired." }, { status: 410 });
+  }
+}

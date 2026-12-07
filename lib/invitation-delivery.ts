@@ -3,7 +3,7 @@ import { waitUntil } from "@vercel/functions";
 import { createInvitationPdf, INVITATION_OPTIONS, InvitationId, sealInvitationLink } from "@/lib/invitation-pdf";
 import { getDatabase } from "@/lib/mongodb";
 
-type Registration = {
+export type Registration = {
   _id: ObjectId;
   name: string;
   email: string;
@@ -152,15 +152,95 @@ function escapeHtml(value: string) {
   return value.replace(/[&<>"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character] || character);
 }
 
-async function sendWhatsApp(registration: Registration, origin: string) {
-  const apiKey = process.env.AISENSY_API_KEY;
-  const campaignName = process.env.AISENSY_CAMPAIGN_NAME;
-  const endpoint = process.env.AISENSY_API_URL?.trim() || "https://backend.aisensy.com/campaign/t1/api/v2";
+function sanitizeAiSensyResponse(responseText: string, sensitiveValues: string[]) {
+  const redactText = (value: string) => sensitiveValues
+    .filter(Boolean)
+    .reduce((result, secret) => result.split(secret).join("[redacted]"), value)
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, "[redacted-email]")
+    .replace(/\+?\d[\d\s().-]{8,}\d/g, "[redacted-phone]")
+    .replace(/https?:\/\/[^\s"']+token=[^\s"']+/gi, "[redacted-invitation-url]");
+
+  try {
+    const redactObject = (value: unknown): unknown => {
+      if (Array.isArray(value)) return value.map(redactObject);
+      if (value && typeof value === "object") {
+        return Object.fromEntries(Object.entries(value).map(([key, item]) => {
+          if (/(api.?key|token|phone|mobile|destination|email|invitee.?name|qr.?code)/i.test(key)) {
+            return [key, "[redacted]"];
+          }
+          return [key, redactObject(item)];
+        }));
+      }
+      if (typeof value === "string") return redactText(value);
+      return value;
+    };
+    return JSON.stringify(redactObject(JSON.parse(responseText)));
+  } catch {
+    return redactText(responseText);
+  }
+}
+
+function toAiSensyDestination(storedNumber: string) {
+  const digits = storedNumber.replace(/\D/g, "");
+  if (digits.length === 10) return `91${digits}`;
+  if (digits.length === 12 && digits.startsWith("91")) return digits;
+  throw new Error("Stored WhatsApp number is not a valid Indian number.");
+}
+
+const AISENSY_API_V2_URL = "https://backend.aisensy.com/campaign/t1/api/v2";
+
+function maskDestination(destination: string) {
+  return `${destination.slice(0, 2)}${"*".repeat(Math.max(0, destination.length - 6))}${destination.slice(-4)}`;
+}
+
+async function sendWhatsApp(registration: Registration, origin: string, jobId: ObjectId, diagnostic = false) {
+  const apiKey = process.env.AISENSY_API_KEY?.trim();
+  const campaignName = process.env.AISENSY_CAMPAIGN_NAME?.trim();
+  const configuredEndpoint = process.env.AISENSY_API_URL?.trim() || AISENSY_API_V2_URL;
   if (!apiKey || !campaignName) {
+    logDelivery("aisensy_configuration_missing", {
+      jobId: jobId.toString(),
+      diagnostic,
+      apiKeyConfigured: Boolean(apiKey),
+      campaignNameConfigured: Boolean(campaignName),
+    });
     return { sent: 0, total: registration.selected_events.length, errors: ["WhatsApp delivery is temporarily unavailable."] };
   }
 
+  let endpointUrl: URL;
+  try {
+    endpointUrl = new URL(configuredEndpoint);
+  } catch {
+    logDelivery("aisensy_configuration_invalid", { jobId: jobId.toString(), diagnostic, reason: "invalid_endpoint_url" });
+    return { sent: 0, total: registration.selected_events.length, errors: ["WhatsApp delivery is temporarily unavailable."] };
+  }
+  const normalizedPath = endpointUrl.pathname.replace(/\/$/, "");
+  const endpoint = `${endpointUrl.origin}${normalizedPath}`;
+  if (endpointUrl.protocol !== "https:" || endpointUrl.hostname !== "backend.aisensy.com" || normalizedPath !== "/campaign/t1/api/v2") {
+    logDelivery("aisensy_configuration_invalid", {
+      jobId: jobId.toString(),
+      diagnostic,
+      endpoint,
+      expectedEndpoint: AISENSY_API_V2_URL,
+      reason: "unexpected_endpoint",
+    });
+    return { sent: 0, total: registration.selected_events.length, errors: ["WhatsApp delivery is temporarily unavailable."] };
+  }
+
+  let destination: string;
+  try {
+    destination = toAiSensyDestination(registration.whatsapp_number);
+  } catch {
+    logDelivery("aisensy_request_rejected_locally", {
+      jobId: jobId.toString(),
+      reason: "invalid_indian_destination",
+      destinationDigits: registration.whatsapp_number.replace(/\D/g, "").length,
+    });
+    return { sent: 0, total: registration.selected_events.length, errors: ["WhatsApp number is invalid. Please update the registered number."] };
+  }
+
   const results = await Promise.all(registration.selected_events.map(async (invitation) => {
+    const startedAt = Date.now();
     try {
       const base = process.env.NEXTAUTH_URL || origin;
       const qrData = new URL(`/scan?code=${encodeURIComponent(registration.qr_code)}`, base).toString();
@@ -171,24 +251,65 @@ async function sendWhatsApp(registration: Registration, origin: string) {
         invitation,
         expiresAt: Date.now() + 14 * 24 * 60 * 60 * 1000,
       });
-      const mediaUrl = new URL(`/api/invitation-file?token=${encodeURIComponent(token)}`, base).toString();
+      const mediaUrl = new URL(`/api/invitation-image?token=${encodeURIComponent(token)}`, base).toString();
+      // This ordering matches the supplied approved template:
+      // Dear {{1}}, Greetings from {{2}}, see your {{3}} attached, Thanks {{4}}.
+      const templateParams = [
+        registration.name, // {{1}} Invitee name
+        "NSICON 2026", // {{2}} Greeting organization
+        INVITATION_OPTIONS[invitation].title, // {{3}} Selected invitation category
+        "NSICON 2026", // {{4}} Signature organization
+      ];
+      const payload = {
+        apiKey,
+        campaignName,
+        destination,
+        userName: registration.name,
+        source: "NSICON 2026 invitations",
+        templateParams,
+        media: { url: mediaUrl, filename: `NSICON-2026-${invitation}.jpg` },
+      };
+      const requestLog = {
+        jobId: jobId.toString(),
+        event: invitation,
+        diagnostic,
+        apiKeyConfigured: true,
+        campaignName,
+        endpoint,
+        destination: maskDestination(destination),
+        templateParamCount: templateParams.length,
+        mediaAttached: Boolean(payload.media),
+        payloadFields: Object.keys(payload).filter((field) => field !== "apiKey"),
+      };
+      logDelivery("aisensy_request_initiated", requestLog);
       const response = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          apiKey,
-          campaignName,
-          destination: registration.whatsapp_number,
-          userName: registration.name,
-          source: "NSICON 2026 invitations",
-          templateParams: [registration.name, INVITATION_OPTIONS[invitation].title, registration.qr_code],
-          media: { url: mediaUrl, filename: `NSICON-2026-${invitation}.pdf` },
-        }),
+        body: JSON.stringify(payload),
         signal: AbortSignal.timeout(20000),
+      });
+      const responseText = await response.text();
+      const responseDurationMs = Date.now() - startedAt;
+      const safeBody = sanitizeAiSensyResponse(responseText, [apiKey, destination, registration.whatsapp_number, registration.name, registration.email, registration.qr_code, mediaUrl, token]);
+      logDelivery("aisensy_response_received", {
+        ...requestLog,
+        httpStatus: response.status,
+        durationMs: responseDurationMs,
+        providerResponseBody: safeBody,
       });
       if (!response.ok) return false;
       return true;
-    } catch {
+    } catch (error) {
+      logDelivery("aisensy_request_failed", {
+        jobId: jobId.toString(),
+        event: invitation,
+        diagnostic,
+        campaignName,
+        endpoint,
+        destination: maskDestination(destination),
+        durationMs: Date.now() - startedAt,
+        error: error instanceof Error ? error.name : "UnknownError",
+      });
       return false;
     }
   }));
@@ -199,6 +320,14 @@ async function sendWhatsApp(registration: Registration, origin: string) {
     total: results.length,
     errors: failed ? [`${failed} WhatsApp invitation${failed === 1 ? " could" : "s could"} not be delivered. Please try again later.`] : [],
   };
+}
+
+export async function sendSingleWhatsAppDiagnostic(registration: Registration, origin: string, invitation: InvitationId) {
+  if (!registration.selected_events.includes(invitation)) {
+    throw new Error("The diagnostic event must be selected on the registration.");
+  }
+  const diagnosticRegistration = { ...registration, selected_events: [invitation] };
+  return sendWhatsApp(diagnosticRegistration, origin, new ObjectId(), true);
 }
 
 export async function processInvitationDeliveryJob(jobId: string) {
@@ -222,19 +351,24 @@ export async function processInvitationDeliveryJob(jobId: string) {
   }
 
   const qrData = new URL(`/scan?code=${encodeURIComponent(registration.qr_code)}`, process.env.NEXTAUTH_URL || job.origin).toString();
-  let pdf: Buffer;
-  try {
-    pdf = await createInvitationPdf(registration.name, qrData, registration.selected_events);
+  const emailTask = (async () => {
+    let pdf: Buffer;
+    try {
+      pdf = await createInvitationPdf(registration.name, qrData, registration.selected_events);
+    } catch (error) {
+      logDelivery("invitation_pdf_failed", {
+        jobId,
+        error: error instanceof Error ? error.name : "UnknownError",
+      });
+      throw new Error("Invitation PDF generation failed.");
+    }
     logDelivery("invitation_pdf_ready", { jobId, pdfBytes: pdf.byteLength, events: registration.selected_events.length });
-  } catch (error) {
-    await jobs.updateOne({ _id: job._id }, { $set: { status: "failed", finished_at: new Date(), failure_reason: "PDF generation failed." } });
-    logDelivery("delivery_job_failed", { jobId, reason: error instanceof Error ? error.message : "pdf_generation_failed" });
-    return;
-  }
+    return sendEmail(registration, pdf, job._id);
+  })();
 
   const [emailOutcome, whatsappOutcome] = await Promise.allSettled([
-    sendEmail(registration, pdf, job._id),
-    sendWhatsApp(registration, job.origin),
+    emailTask,
+    sendWhatsApp(registration, job.origin, job._id),
   ]);
 
   const emailStatus = emailOutcome.status === "fulfilled"

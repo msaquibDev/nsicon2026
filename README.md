@@ -89,7 +89,7 @@ Visit http://localhost:3000
 
 ## NSICON 2026 invitations
 
-The home page form creates a unique entry QR code, personalizes only the selected pages from `public/Invitation.pdf`, and emails the selected pages as one PDF attachment. WhatsApp sends one document message for each selected event through an AiSensy API campaign. Each submission is stored in the `nsicon_invitations` MongoDB collection using the configured `MONGODB_URI`; scanning the QR opens `/scan`, which looks up the entry code and shows the invitee's name and registered events. Email, WhatsApp number, and QR code have unique indexes. If a contact is already registered, the form can look up the saved invitation by email, WhatsApp number, or full name and resend its flyers with the original name and QR code.
+The home page form creates a unique entry QR code and personalizes the selected JPEG invitation templates from `public/`. It emails the selected personalized pages together as one PDF attachment and sends one JPEG media message per selected event through AiSensy. Each submission is stored in the `nsicon_invitations` MongoDB collection using the configured `MONGODB_URI`; scanning the QR opens `/scan`, which looks up the entry code and shows the invitee's name and registered events. Email, WhatsApp number, and QR code have unique indexes. If a contact is already registered, the form can look up the saved invitation by email, WhatsApp number, or full name and resend its flyers with the original name and QR code.
 
 Email uses the existing ZeptoMail settings. If `ZEPTO_TEMPLATE_KEY` is set, the app uses the `/email/template` API and includes these merge fields:
 
@@ -113,19 +113,35 @@ WhatsApp requires an AiSensy API key and a live API campaign. Set the API URL an
 AISENSY_API_URL=https://backend.aisensy.com/campaign/t1/api/v2
 AISENSY_API_KEY=your_aisensy_api_campaign_key
 AISENSY_CAMPAIGN_NAME=your_live_campaign_name
+AISENSY_DIAGNOSTIC_TOKEN=generate_a_long_random_secret
 ```
 
-Create the approved WhatsApp template with a document media header and three body placeholders. For each selected event, the app sends one message with these parameters, in this order:
+The app sends four body parameters matching the supplied template, in this order:
 
 ```text
 1. Invitee's full name
-2. Event name (Banquet, Gala Dinner, or Inaugural Dinner)
-3. Unique QR entry code
+2. NSICON 2026
+3. Selected event name (Banquet, Gala Dinner, or Inaugural Dinner)
+4. NSICON 2026
 ```
 
-For example, the template body can read: `Dear {{1}}, your {{2}} invitation is attached. Your entry code is {{3}}.` The invitation PDF itself contains the QR image.
+The template text is: `Dear {{1}}, Greetings from {{2}}, Please see your {{3}} attached. Thanks {{4}} Registration Team.` The attached JPEG is personalized with the invitee's name and a QR code that opens the registration scan page. The app sends JPEG media, matching the successful image-based AiSensy request.
 
-The campaign must accept the selected document as media. The app uses `NEXTAUTH_URL` (or the request host) for a short-lived encrypted link so AiSensy can fetch each personalized PDF. Set `NEXTAUTH_URL` to the public HTTPS origin of the deployed app.
+The campaign must accept image media. The app uses `NEXTAUTH_URL` (or the request host) for a short-lived encrypted link to `/api/invitation-image`, so AiSensy can fetch each personalized JPEG. Set `NEXTAUTH_URL` to the public HTTPS origin of the deployed app.
+
+### One-recipient WhatsApp diagnostic
+
+Set a long random `AISENSY_DIAGNOSTIC_TOKEN` in Vercel before using the protected diagnostic route. The route sends exactly one WhatsApp message for one event on one existing registration; it never sends email or loops through other selected events. Use a test registration and send one request:
+
+```http
+POST /api/admin/aisensy-diagnostic
+Authorization: Bearer <AISENSY_DIAGNOSTIC_TOKEN>
+Content-Type: application/json
+
+{"registrationId":"<MongoDB registration ObjectId>","event":"banquet"}
+```
+
+Allowed event values are `banquet`, `gala`, and `inaugural`. The route requires the event to be selected on that registration. Provider diagnostics are written to server logs with the destination masked and sensitive values removed from the response body. Never place the diagnostic token or AiSensy API key in browser code or query strings.
 
 ## How It Works
 
