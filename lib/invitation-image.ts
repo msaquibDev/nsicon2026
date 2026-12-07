@@ -47,6 +47,14 @@ function escapeXml(value: string) {
   })[character] || character);
 }
 
+function toTitleCase(value: string) {
+  return value
+    .trim()
+    .replace(/\s+/g, " ")
+    .toLocaleLowerCase("en")
+    .replace(/(^|[\s'’\-])([\p{L}])/gu, (_match, separator: string, letter: string) => `${separator}${letter.toLocaleUpperCase("en")}`);
+}
+
 function wrapName(name: string, maxChars: number) {
   const words = name.trim().replace(/\s+/g, " ").split(" ");
   const lines: string[] = [];
@@ -72,7 +80,7 @@ function wrapName(name: string, maxChars: number) {
 
 function createNameOverlay(name: string, invitation: InvitationId) {
   const position = flyerOverlays[invitation];
-  const lines = wrapName(name, position.nameMaxChars);
+  const lines = wrapName(toTitleCase(name), position.nameMaxChars);
   const text = lines.map((line, index) =>
     `<tspan x="${position.nameX}" dy="${index === 0 ? 0 : position.nameLineHeight}">${escapeXml(line)}</tspan>`,
   ).join("");

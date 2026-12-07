@@ -3,6 +3,8 @@ import { waitUntil } from "@vercel/functions";
 import { createInvitationPdf, INVITATION_OPTIONS, InvitationId, sealInvitationLink } from "@/lib/invitation-pdf";
 import { getDatabase } from "@/lib/mongodb";
 
+const INVITATION_CC_ADDRESS = "nsicon2026@gmail.com";
+
 export type Registration = {
   _id: ObjectId;
   name: string;
@@ -59,6 +61,9 @@ async function sendEmail(registration: Registration, pdf: Buffer, jobId: ObjectI
     client_reference: jobId.toString(),
     from: { address: sender, name: "NSICON 2026" },
     to: [{ email_address: { address: registration.email, name: registration.name } }],
+    cc: registration.email === INVITATION_CC_ADDRESS
+      ? []
+      : [{ email_address: { address: INVITATION_CC_ADDRESS, name: "NSICON 2026" } }],
     ...(templateKey
       ? { template_key: templateKey, merge_info: { name: registration.name, events: eventNames, qr_code: registration.qr_code } }
       : {
