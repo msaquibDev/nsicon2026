@@ -7,11 +7,11 @@ import { getDatabase } from "@/lib/mongodb";
 
 const INVITATION_CC_ADDRESS = "nsicon2026@gmail.com";
 const EMAIL_INVITATION_PAGES: InvitationId[] = ["inaugural", "gala", "banquet"];
-const EMAIL_EVENT_ORDER: InvitationId[] = ["banquet", "gala", "inaugural"];
+const EMAIL_EVENT_ORDER: InvitationId[] = ["inaugural", "banquet", "gala"];
 const EMAIL_EVENT_LABELS: Record<InvitationId, string> = {
-  banquet: "10-Dec: Banquet Dinner",
-  gala: "11-Dec: Gala Dinner",
-  inaugural: "12-Dec: Inaugural Dinner",
+  inaugural: "10-Dec: Inaugural Dinner",
+  banquet: "11-Dec: Banquet Dinner",
+  gala: "12-Dec: Gala Dinner",
 };
 
 export type Registration = {
@@ -408,10 +408,13 @@ async function sendWhatsApp(registration: Registration, origin: string, jobId: O
       });
       // This ordering matches the supplied approved template:
       // Dear {{1}}, Greetings from {{2}}, see your {{3}} attached, Thanks {{4}}.
+      const eventCategory = invitation === "banquet"
+        ? "Banquet Dinner"
+        : INVITATION_OPTIONS[invitation].title;
       const templateParams = [
         registration.name, // {{1}} Invitee name
         "NSICON 2026", // {{2}} Greeting organization
-        invitation === "banquet" ? "Banquet Dinner" : INVITATION_OPTIONS[invitation].title, // {{3}} Selected invitation category
+        eventCategory, // {{3}} Selected invitation category
         "NSICON 2026", // {{4}} Signature organization
       ];
       const payload = {
