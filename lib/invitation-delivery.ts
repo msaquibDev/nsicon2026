@@ -1,6 +1,7 @@
 import { ObjectId } from "mongodb";
 import { createHash, randomUUID } from "node:crypto";
 import { waitUntil } from "@vercel/functions";
+import { INVITATION_IMAGE_LAYOUT_VERSION } from "@/lib/invitation-image";
 import { createInvitationPdf, INVITATION_OPTIONS, InvitationId, sealInvitationLink } from "@/lib/invitation-pdf";
 import { getDatabase } from "@/lib/mongodb";
 
@@ -270,7 +271,18 @@ async function sendWhatsApp(registration: Registration, origin: string, jobId: O
   const results = await Promise.all(registration.selected_events.map(async (invitation) => {
     const startedAt = Date.now();
     try {
-      const base = process.env.NEXTAUTH_URL || origin;
+      // Build the media URL on the same deployment that accepted this registration.
+      const base = origin || process.env.NEXTAUTH_URL;
+      if (!base) {
+        logDelivery("aisensy_image_preflight_failed", {
+          jobId: jobId.toString(),
+          event: invitation,
+          diagnostic,
+          campaignName,
+          reason: "public_origin_missing",
+        });
+        return false;
+      }
       const publicBase = new URL(base);
       if (publicBase.protocol !== "https:" || /^(localhost|127\.|0\.0\.0\.0|\[::1\])$/i.test(publicBase.hostname)) {
         logDelivery("aisensy_image_preflight_failed", {
@@ -312,9 +324,15 @@ async function sendWhatsApp(registration: Registration, origin: string, jobId: O
         signal: AbortSignal.timeout(15000),
       });
       const imageContentType = imageResponse.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+      const imageLayoutVersion = imageResponse.headers.get("x-nsicon-image-layout");
       const imageBytes = Buffer.from(await imageResponse.arrayBuffer());
       const isJpeg = imageBytes.length >= 3 && imageBytes[0] === 0xff && imageBytes[1] === 0xd8 && imageBytes[2] === 0xff;
-      if (!imageResponse.ok || imageContentType !== "image/jpeg" || !isJpeg) {
+      if (
+        !imageResponse.ok ||
+        imageContentType !== "image/jpeg" ||
+        !isJpeg ||
+        imageLayoutVersion !== INVITATION_IMAGE_LAYOUT_VERSION
+      ) {
         logDelivery("aisensy_image_preflight_failed", {
           jobId: jobId.toString(),
           event: invitation,
@@ -323,8 +341,15 @@ async function sendWhatsApp(registration: Registration, origin: string, jobId: O
           mediaUrlFingerprint,
           httpStatus: imageResponse.status,
           contentType: imageContentType || "missing",
+          imageLayoutVersion: imageLayoutVersion || "missing",
           imageBytes: imageBytes.length,
-          reason: !imageResponse.ok ? "image_url_not_accessible" : imageContentType !== "image/jpeg" ? "unexpected_content_type" : "invalid_jpeg_data",
+          reason: !imageResponse.ok
+            ? "image_url_not_accessible"
+            : imageContentType !== "image/jpeg"
+              ? "unexpected_content_type"
+              : !isJpeg
+                ? "invalid_jpeg_data"
+                : "stale_image_renderer_deployment",
         });
         return false;
       }
@@ -336,6 +361,7 @@ async function sendWhatsApp(registration: Registration, origin: string, jobId: O
         mediaUrlFingerprint,
         httpStatus: imageResponse.status,
         contentType: imageContentType,
+        imageLayoutVersion,
         imageBytes: imageBytes.length,
         filename,
       });
@@ -344,7 +370,7 @@ async function sendWhatsApp(registration: Registration, origin: string, jobId: O
       const templateParams = [
         registration.name, // {{1}} Invitee name
         "NSICON 2026", // {{2}} Greeting organization
-        "Invitation", // {{3}} Approved template copy: "Please see your {{3}} attached."
+        INVITATION_OPTIONS[invitation].title, // {{3}} Selected invitation category
         "NSICON 2026", // {{4}} Signature organization
       ];
       const payload = {

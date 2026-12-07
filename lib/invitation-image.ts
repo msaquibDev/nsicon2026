@@ -6,6 +6,7 @@ import type { InvitationId } from "@/lib/invitation-pdf";
 
 type Sharp = typeof import("sharp").default;
 let sharpInstance: Promise<Sharp> | undefined;
+export const INVITATION_IMAGE_LAYOUT_VERSION = "event-name-heading-v2";
 
 async function getSharp() {
   sharpInstance ??= (async () => {
@@ -42,37 +43,46 @@ const flyerOverlays: Record<
   InvitationId,
   {
     nameX: number;
-    nameY: number;
+    nameTop: number;
     nameWidth: number;
     nameFontSize: number;
+    nameMinFontSize: number;
     nameLineHeight: number;
+    nameMaxHeight: number;
     nameMaxChars: number;
+    nameAlign: "left" | "centre";
     nameColor: string;
     qrX: number;
     qrY: number;
     qrSize: number;
   }
 > = {
-  // These positions use the clear lower section on each separate flyer.
+  // Place each name immediately above the invitation copy on its flyer.
   banquet: {
     nameX: 150,
-    nameY: 1420,
-    nameWidth: 650,
-    nameFontSize: 32,
-    nameLineHeight: 38,
-    nameMaxChars: 36,
+    nameTop: 360,
+    nameWidth: 830,
+    nameFontSize: 42,
+    nameMinFontSize: 22,
+    nameLineHeight: 48,
+    nameMaxHeight: 72,
+    nameMaxChars: 52,
+    nameAlign: "left",
     nameColor: "#28344a",
     qrX: 850,
     qrY: 1310,
     qrSize: 220,
   },
   gala: {
-    nameX: 120,
-    nameY: 1610,
-    nameWidth: 820,
-    nameFontSize: 24,
-    nameLineHeight: 29,
-    nameMaxChars: 54,
+    nameX: 315,
+    nameTop: 80,
+    nameWidth: 570,
+    nameFontSize: 38,
+    nameMinFontSize: 20,
+    nameLineHeight: 43,
+    nameMaxHeight: 84,
+    nameMaxChars: 34,
+    nameAlign: "centre",
     nameColor: "#302333",
     qrX: 990,
     qrY: 1500,
@@ -80,11 +90,14 @@ const flyerOverlays: Record<
   },
   inaugural: {
     nameX: 80,
-    nameY: 1460,
-    nameWidth: 740,
-    nameFontSize: 30,
-    nameLineHeight: 36,
-    nameMaxChars: 42,
+    nameTop: 268,
+    nameWidth: 820,
+    nameFontSize: 40,
+    nameMinFontSize: 16,
+    nameLineHeight: 46,
+    nameMaxHeight: 70,
+    nameMaxChars: 36,
+    nameAlign: "left",
     nameColor: "#6b2b22",
     qrX: 875,
     qrY: 1390,
@@ -150,18 +163,24 @@ async function createNameOverlay(name: string, invitation: InvitationId) {
   const lines = wrapName(toTitleCase(name), position.nameMaxChars);
   const text = `<span foreground="${position.nameColor}">${lines.map(escapeXml).join("\n")}</span>`;
   const fontFile = path.join(process.cwd(), "public", "fonts", "noto-sans", "NotoSans-Bold.ttf");
-  return sharp({
-    text: {
-      text,
-      font: `Noto Sans Bold ${position.nameFontSize}`,
-      fontfile: fontFile,
-      width: position.nameWidth,
-      spacing: position.nameLineHeight,
-      rgba: true,
-      wrap: "word-char",
-      dpi: 72,
-    },
-  }).png().toBuffer();
+  for (let fontSize = position.nameFontSize; fontSize >= position.nameMinFontSize; fontSize -= 2) {
+    const overlay = await sharp({
+      text: {
+        text,
+        font: `Noto Sans Bold ${fontSize}`,
+        fontfile: fontFile,
+        width: position.nameWidth,
+        spacing: Math.round(position.nameLineHeight * fontSize / position.nameFontSize),
+        align: position.nameAlign,
+        rgba: true,
+        wrap: "word-char",
+        dpi: 72,
+      },
+    }).png().toBuffer();
+    const metadata = await sharp(overlay).metadata();
+    if (metadata.height && metadata.height <= position.nameMaxHeight) return overlay;
+  }
+  throw new Error(`Invitee name does not fit the ${invitation} invitation layout.`);
 }
 
 export async function createInvitationImage(
@@ -200,7 +219,7 @@ export async function createInvitationImage(
       {
         input: await createNameOverlay(displayName, invitation),
         left: position.nameX,
-        top: Math.max(0, position.nameY - position.nameFontSize),
+        top: position.nameTop,
       },
       { input: qr, left: position.qrX, top: position.qrY },
     ])
