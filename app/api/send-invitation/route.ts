@@ -1,4 +1,4 @@
-import { Collection, ObjectId } from "mongodb";
+import { Collection, MongoServerError, ObjectId } from "mongodb";
 import { NextRequest, NextResponse } from "next/server";
 import { createInvitationPdf, INVITATION_OPTIONS, InvitationId, normalizeInvitationIds } from "@/lib/invitation-pdf";
 import { createInvitationDeliveryJob, scheduleInvitationDeliveryJob } from "@/lib/invitation-delivery";
@@ -174,23 +174,37 @@ export async function POST(request: NextRequest) {
     const phone = normalizeWhatsApp(rawPhone);
     await ensureInvitationIndexes(collection);
 
-    const counter = await (await getDatabase()).collection<{ _id: string; sequence: number }>("counters").findOneAndUpdate(
-      { _id: "nsicon_invitation_code" },
-      { $inc: { sequence: 1 } },
-      { upsert: true, returnDocument: "after" },
-    );
-    if (!counter) throw new Error("Could not allocate an entry code.");
-    const qrValue = `NSI26-${String(counter.sequence).padStart(2, "0")}`;
-    const inserted = await collection.insertOne({
-      name,
-      email,
-      whatsapp_number: phone,
-      selected_events: selected,
-      qr_code: qrValue,
-      status: "issued",
-      checked_in_at: null,
-      created_at: new Date(),
-    });
+    const database = await getDatabase();
+    const counters = database.collection<{ _id: string; sequence: number }>("counters");
+    let inserted: Awaited<ReturnType<typeof collection.insertOne>> | undefined;
+    for (let attempt = 0; attempt < 1000; attempt += 1) {
+      const counter = await counters.findOneAndUpdate(
+        { _id: "nsicon_invitation_code_v2" },
+        { $inc: { sequence: 1 } },
+        { upsert: true, returnDocument: "after" },
+      );
+      if (!counter) throw new Error("Could not allocate an entry code.");
+      const qrValue = `NSI26-${String(counter.sequence).padStart(3, "0")}`;
+      try {
+        inserted = await collection.insertOne({
+          name,
+          email,
+          whatsapp_number: phone,
+          selected_events: selected,
+          qr_code: qrValue,
+          status: "issued",
+          checked_in_at: null,
+          created_at: new Date(),
+        });
+        break;
+      } catch (insertError) {
+        const duplicateQrCode = insertError instanceof MongoServerError
+          && insertError.code === 11000
+          && Boolean(insertError.keyPattern?.qr_code);
+        if (!duplicateQrCode) throw insertError;
+      }
+    }
+    if (!inserted) throw new Error("Could not allocate a unique entry code.");
 
     const jobId = await createInvitationDeliveryJob(inserted.insertedId, request.nextUrl.origin);
     return NextResponse.json({
@@ -198,7 +212,10 @@ export async function POST(request: NextRequest) {
       jobId: jobId.toString(),
     }, { status: 202 });
   } catch (error) {
-    console.error("Invitation submission failed:", error);
+    console.error("Invitation submission failed", {
+      errorName: error instanceof Error ? error.name : "UnknownError",
+      mongoCode: error instanceof MongoServerError ? error.code : undefined,
+    });
     return NextResponse.json({ error: "We couldn't process your invitation. Please try again." }, { status: 500 });
   }
 }
