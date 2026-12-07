@@ -1,8 +1,8 @@
-import { ObjectId } from "mongodb";
+import { Filter, ObjectId } from "mongodb";
 import { createHash, randomUUID } from "node:crypto";
 import { waitUntil } from "@vercel/functions";
 import { INVITATION_IMAGE_LAYOUT_VERSION } from "@/lib/invitation-image";
-import { createInvitationPdf, INVITATION_OPTIONS, InvitationId, sealInvitationLink } from "@/lib/invitation-pdf";
+import { createInvitationPdf, INVITATION_OPTIONS, InvitationId, normalizeInvitationIds, sealInvitationLink } from "@/lib/invitation-pdf";
 import { getDatabase } from "@/lib/mongodb";
 
 const INVITATION_CC_ADDRESS = "nsicon2026@gmail.com";
@@ -15,7 +15,7 @@ const EMAIL_EVENT_LABELS: Record<InvitationId, string> = {
 };
 
 export type Registration = {
-  _id: ObjectId;
+  _id: ObjectId | string;
   name: string;
   email: string;
   whatsapp_number: string;
@@ -25,7 +25,7 @@ export type Registration = {
 
 type DeliveryJob = {
   _id: ObjectId;
-  registration_id: ObjectId;
+  registration_id: ObjectId | string;
   origin: string;
   status: "queued" | "processing" | "complete" | "partial" | "failed" | "unknown";
   created_at: Date;
@@ -411,7 +411,7 @@ async function sendWhatsApp(registration: Registration, origin: string, jobId: O
       const templateParams = [
         registration.name, // {{1}} Invitee name
         "NSICON 2026", // {{2}} Greeting organization
-        INVITATION_OPTIONS[invitation].title, // {{3}} Selected invitation category
+        invitation === "banquet" ? "Banquet Dinner" : INVITATION_OPTIONS[invitation].title, // {{3}} Selected invitation category
         "NSICON 2026", // {{4}} Signature organization
       ];
       const payload = {
@@ -518,11 +518,23 @@ export async function processInvitationDeliveryJob(jobId: string) {
   if (!job) return;
 
   logDelivery("delivery_job_started", { jobId, attempt: job.attempts });
-  const registration = await database.collection<Registration>("nsicon_invitations")
-    .findOne({ _id: job.registration_id });
-  if (!registration) {
+  const registrations = database.collection<Registration>("nsicon_invitations");
+  const storedRegistration = await registrations.findOne({ _id: job.registration_id })
+    ?? await registrations.findOne({ _id: job.registration_id.toString() } as Filter<Registration>);
+  if (!storedRegistration) {
     await jobs.updateOne({ _id: job._id }, { $set: { status: "failed", finished_at: new Date(), failure_reason: "Registration not found." } });
     logDelivery("delivery_job_failed", { jobId, reason: "registration_not_found" });
+    return;
+  }
+
+  // CSV imports may store selected_events as selected_events[0], [1], etc.
+  const registration: Registration = {
+    ...storedRegistration,
+    selected_events: normalizeInvitationIds(storedRegistration),
+  };
+  if (!registration.selected_events.length) {
+    await jobs.updateOne({ _id: job._id }, { $set: { status: "failed", finished_at: new Date(), failure_reason: "Registration has no valid invitation categories." } });
+    logDelivery("delivery_job_failed", { jobId, reason: "registration_events_missing" });
     return;
   }
 
@@ -618,7 +630,7 @@ export function scheduleInvitationDeliveryJob(jobId: string) {
   }
 }
 
-export async function createInvitationDeliveryJob(registrationId: ObjectId, origin: string) {
+export async function createInvitationDeliveryJob(registrationId: ObjectId | string, origin: string) {
   const database = await getDatabase();
   const jobId = new ObjectId();
   await database.collection<DeliveryJob>("nsicon_delivery_jobs").insertOne({

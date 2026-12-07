@@ -1,6 +1,6 @@
 import { Collection, ObjectId } from "mongodb";
 import { NextRequest, NextResponse } from "next/server";
-import { createInvitationPdf, INVITATION_OPTIONS, InvitationId } from "@/lib/invitation-pdf";
+import { createInvitationPdf, INVITATION_OPTIONS, InvitationId, normalizeInvitationIds } from "@/lib/invitation-pdf";
 import { createInvitationDeliveryJob, scheduleInvitationDeliveryJob } from "@/lib/invitation-delivery";
 import { getDatabase } from "@/lib/mongodb";
 
@@ -11,10 +11,14 @@ const validInvitations = Object.keys(INVITATION_OPTIONS) as InvitationId[];
 let invitationIndexesReady: Promise<void> | undefined;
 
 type RegisteredInvitation = {
+  _id?: ObjectId | string;
   name: string;
   email: string;
   whatsapp_number: string;
-  selected_events: InvitationId[];
+  selected_events?: InvitationId[];
+  "selected_events[0]"?: string;
+  "selected_events[1]"?: string;
+  "selected_events[2]"?: string;
   qr_code: string;
   status: string;
   checked_in_at: Date | null;
@@ -31,7 +35,23 @@ type DeliveryTracking = {
 
 function normalizeWhatsApp(value: string) {
   const digits = value.replace(/\D/g, "");
-  return `+91${digits}`;
+  const localDigits = digits.length === 12 && digits.startsWith("91") ? digits.slice(2)
+    : digits.length === 11 && digits.startsWith("0") ? digits.slice(1)
+      : digits;
+  return `+91${localDigits}`;
+}
+
+function phoneSearchValues(value: string) {
+  const digits = value.replace(/\D/g, "");
+  const localDigits = digits.length === 12 && digits.startsWith("91") ? digits.slice(2)
+    : digits.length === 11 && digits.startsWith("0") ? digits.slice(1)
+      : digits;
+  const values = new Set([digits, `+${digits}`, localDigits]);
+  if (localDigits.length === 10) {
+    values.add(`91${localDigits}`);
+    values.add(`+91${localDigits}`);
+  }
+  return Array.from(values).filter(Boolean);
 }
 
 function findRegisteredInvitations(collection: Collection<RegisteredInvitation>, rawTerm: string) {
@@ -41,7 +61,7 @@ function findRegisteredInvitations(collection: Collection<RegisteredInvitation>,
   }
   const digits = term.replace(/[^\d]/g, "");
   if (digits.length >= 5 && digits.length <= 15) {
-    return collection.find({ whatsapp_number: normalizeWhatsApp(term) }).limit(20).toArray();
+    return collection.find({ whatsapp_number: { $in: phoneSearchValues(term) } }).limit(20).toArray();
   }
   if (term.length < 2) return null;
   const escapedName = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -73,7 +93,7 @@ export async function POST(request: NextRequest) {
     if (body.mode === "download") {
       const searchTerm = typeof body.searchTerm === "string" ? body.searchTerm.trim() : "";
       const registrationId = typeof body.registrationId === "string" ? body.registrationId : "";
-      if (!searchTerm || !ObjectId.isValid(registrationId)) {
+      if (!searchTerm || !registrationId) {
         return NextResponse.json({ error: "Search for your registration again to download the invitation." }, { status: 400 });
       }
       const matches = await findRegisteredInvitations(collection, searchTerm);
@@ -83,7 +103,7 @@ export async function POST(request: NextRequest) {
       }
 
       const qrData = new URL(`/scan?code=${encodeURIComponent(invitation.qr_code)}`, process.env.NEXTAUTH_URL || request.nextUrl.origin).toString();
-      const pdf = await createInvitationPdf(invitation.name, qrData, invitation.selected_events);
+      const pdf = await createInvitationPdf(invitation.name, qrData, normalizeInvitationIds(invitation));
       return new NextResponse(pdf, {
         headers: {
           "Content-Type": "application/pdf",
@@ -120,7 +140,7 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ matches: matches.map((invitation) => ({
           id: invitation._id.toString(),
           name: invitation.name,
-          events: invitation.selected_events.map((id) => INVITATION_OPTIONS[id]?.title || id),
+          events: normalizeInvitationIds(invitation).map((id) => INVITATION_OPTIONS[id]?.title || id),
         })) });
       }
 

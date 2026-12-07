@@ -10,6 +10,33 @@ export const INVITATION_OPTIONS = {
 
 export type InvitationId = keyof typeof INVITATION_OPTIONS;
 
+/** Accept both the app's event array and MongoDB CSV imports with flattened fields. */
+export function normalizeInvitationIds(value: unknown): InvitationId[] {
+  const allowed = new Set<string>(Object.keys(INVITATION_OPTIONS));
+  const ids: InvitationId[] = [];
+  const add = (candidate: unknown) => {
+    if (typeof candidate === "string") {
+      const id = candidate.trim().toLowerCase();
+      if (allowed.has(id) && !ids.includes(id as InvitationId)) ids.push(id as InvitationId);
+    }
+  };
+
+  if (Array.isArray(value)) {
+    value.forEach(add);
+    return ids;
+  }
+
+  if (value && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    if (Array.isArray(record.selected_events)) {
+      record.selected_events.forEach(add);
+      return ids;
+    }
+    for (let index = 0; index < 10; index += 1) add(record[`selected_events[${index}]`]);
+  }
+  return ids;
+}
+
 export async function createInvitationPdf(name: string, qrData: string, invitations: InvitationId[]) {
   const output = await PDFDocument.create();
   const pageWidth = 859.8898;
