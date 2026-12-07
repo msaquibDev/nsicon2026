@@ -1,8 +1,36 @@
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
-import sharp from "sharp";
 import QRCode from "qrcode";
 import type { InvitationId } from "@/lib/invitation-pdf";
+
+type Sharp = typeof import("sharp").default;
+let sharpInstance: Promise<Sharp> | undefined;
+
+async function getSharp() {
+  sharpInstance ??= (async () => {
+    if (process.platform === "linux") {
+      const fontDirectory = path.join(process.cwd(), "public", "fonts", "noto-sans");
+      const configDirectory = path.join(tmpdir(), "nsicon-fontconfig");
+      const cacheDirectory = path.join(configDirectory, "cache");
+      await mkdir(cacheDirectory, { recursive: true });
+      const fontConfig = [
+        "<?xml version=\"1.0\"?>",
+        "<fontconfig>",
+        `  <dir>${fontDirectory.replace(/&/g, "&amp;").replace(/</g, "&lt;")}</dir>`,
+        `  <cachedir>${cacheDirectory.replace(/&/g, "&amp;").replace(/</g, "&lt;")}</cachedir>`,
+        "  <config><rescan><int>0</int></rescan></config>",
+        "</fontconfig>",
+      ].join("\n");
+      const configFile = path.join(configDirectory, "fonts.conf");
+      await writeFile(configFile, fontConfig, "utf8");
+      process.env.FONTCONFIG_PATH = configDirectory;
+      process.env.FONTCONFIG_FILE = configFile;
+    }
+    return (await import("sharp")).default;
+  })();
+  return await sharpInstance;
+}
 
 const flyerImages: Record<InvitationId, string> = {
   banquet: "banquet.jpg",
@@ -84,47 +112,56 @@ function toTitleCase(value: string) {
     .replace(/\s+/g, " ")
     .toLocaleLowerCase("en")
     .replace(
-      /(^|[\s'’\-])([\p{L}])/gu,
+      /(^|[\s'\u2019\-])([\p{L}])/gu,
       (_match, separator: string, letter: string) =>
         `${separator}${letter.toLocaleUpperCase("en")}`,
     );
 }
 
+function splitGraphemes(value: string) {
+  return Array.from(new Intl.Segmenter("en", { granularity: "grapheme" }).segment(value), (part) => part.segment);
+}
+
 function wrapName(name: string, maxChars: number) {
   const words = name.trim().replace(/\s+/g, " ").split(" ");
   const lines: string[] = [];
-  let line = "";
+  let line: string[] = [];
   for (const word of words) {
-    let remaining = word;
+    const remaining = splitGraphemes(word);
     while (remaining.length > maxChars) {
-      if (line) {
-        lines.push(line);
-        line = "";
+      if (line.length) {
+        lines.push(line.join(""));
+        line = [];
       }
-      lines.push(remaining.slice(0, maxChars));
-      remaining = remaining.slice(maxChars);
+      lines.push(remaining.splice(0, maxChars).join(""));
     }
-    if (line && `${line} ${remaining}`.length > maxChars) {
-      lines.push(line);
+    if (line.length && line.length + 1 + remaining.length > maxChars) {
+      lines.push(line.join(""));
       line = remaining;
-    } else line = line ? `${line} ${remaining}` : remaining;
+    } else line = line.length ? [...line, " ", ...remaining] : remaining;
   }
-  if (line) lines.push(line);
+  if (line.length) lines.push(line.join(""));
   return lines;
 }
 
-function createNameOverlay(name: string, invitation: InvitationId) {
+async function createNameOverlay(name: string, invitation: InvitationId) {
+  const sharp = await getSharp();
   const position = flyerOverlays[invitation];
   const lines = wrapName(toTitleCase(name), position.nameMaxChars);
-  const text = lines
-    .map(
-      (line, index) =>
-        `<tspan x="${position.nameX}" dy="${index === 0 ? 0 : position.nameLineHeight}">${escapeXml(line)}</tspan>`,
-    )
-    .join("");
-  return Buffer.from(
-    `<svg width="1200" height="1711" xmlns="http://www.w3.org/2000/svg"><text x="${position.nameX}" y="${position.nameY}" fill="${position.nameColor}" font-family="Arial,Helvetica,sans-serif" font-size="${position.nameFontSize}" font-weight="700">${text}</text></svg>`,
-  );
+  const text = `<span foreground="${position.nameColor}">${lines.map(escapeXml).join("\n")}</span>`;
+  const fontFile = path.join(process.cwd(), "public", "fonts", "noto-sans", "NotoSans-Bold.ttf");
+  return sharp({
+    text: {
+      text,
+      font: `Noto Sans Bold ${position.nameFontSize}`,
+      fontfile: fontFile,
+      width: position.nameWidth,
+      spacing: position.nameLineHeight,
+      rgba: true,
+      wrap: "word-char",
+      dpi: 72,
+    },
+  }).png().toBuffer();
 }
 
 export async function createInvitationImage(
@@ -132,6 +169,11 @@ export async function createInvitationImage(
   qrData: string,
   invitation: InvitationId,
 ) {
+  const sharp = await getSharp();
+  const displayName = toTitleCase(name || "");
+  if (!displayName) {
+    throw new Error("Invitee name is required to generate a personalized invitation image.");
+  }
   const imagePath = path.join(process.cwd(), "public", flyerImages[invitation]);
   const source = await readFile(imagePath);
   const position = flyerOverlays[invitation];
@@ -155,7 +197,11 @@ export async function createInvitationImage(
 
   return flyer
     .composite([
-      { input: createNameOverlay(name, invitation), left: 0, top: 0 },
+      {
+        input: await createNameOverlay(displayName, invitation),
+        left: position.nameX,
+        top: Math.max(0, position.nameY - position.nameFontSize),
+      },
       { input: qr, left: position.qrX, top: position.qrY },
     ])
     .jpeg({ quality: 95, mozjpeg: true })

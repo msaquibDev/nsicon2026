@@ -14,7 +14,11 @@ export async function GET(request: NextRequest) {
       headers: {
         "Content-Type": "image/jpeg",
         "Content-Disposition": `inline; filename="NSICON-2026-${invitation.invitation}.jpg"`,
-        "Cache-Control": "private, no-store, max-age=0",
+        "Cache-Control": "private, no-store, no-cache, max-age=0, must-revalidate",
+        "Surrogate-Control": "no-store",
+        "Pragma": "no-cache",
+        "Expires": "0",
+        "X-Content-Type-Options": "nosniff",
       },
     });
   } catch {

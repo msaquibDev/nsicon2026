@@ -1,4 +1,5 @@
 import { ObjectId } from "mongodb";
+import { createHash, randomUUID } from "node:crypto";
 import { waitUntil } from "@vercel/functions";
 import { createInvitationPdf, INVITATION_OPTIONS, InvitationId, sealInvitationLink } from "@/lib/invitation-pdf";
 import { getDatabase } from "@/lib/mongodb";
@@ -289,7 +290,11 @@ async function sendWhatsApp(registration: Registration, origin: string, jobId: O
         invitation,
         expiresAt: Date.now() + 14 * 24 * 60 * 60 * 1000,
       });
-      const mediaUrl = new URL(`/api/invitation-image?token=${encodeURIComponent(token)}`, base).toString();
+      const imageUrl = new URL("/api/invitation-image", base);
+      imageUrl.searchParams.set("token", token);
+      imageUrl.searchParams.set("v", randomUUID());
+      const mediaUrl = imageUrl.toString();
+      const mediaUrlFingerprint = createHash("sha256").update(mediaUrl).digest("hex").slice(0, 16);
       const filename = `NSICON-2026-${invitation}.jpg`;
       if (!filename.toLowerCase().endsWith(".jpg") || new URL(mediaUrl).protocol !== "https:") {
         logDelivery("aisensy_image_preflight_failed", {
@@ -315,6 +320,7 @@ async function sendWhatsApp(registration: Registration, origin: string, jobId: O
           event: invitation,
           diagnostic,
           campaignName,
+          mediaUrlFingerprint,
           httpStatus: imageResponse.status,
           contentType: imageContentType || "missing",
           imageBytes: imageBytes.length,
@@ -327,6 +333,7 @@ async function sendWhatsApp(registration: Registration, origin: string, jobId: O
         event: invitation,
         diagnostic,
         campaignName,
+        mediaUrlFingerprint,
         httpStatus: imageResponse.status,
         contentType: imageContentType,
         imageBytes: imageBytes.length,
@@ -359,6 +366,7 @@ async function sendWhatsApp(registration: Registration, origin: string, jobId: O
         destination: maskDestination(destination),
         templateParamCount: templateParams.length,
         mediaAttached: Boolean(payload.media),
+        mediaUrlFingerprint,
         payloadFields: Object.keys(payload).filter((field) => field !== "apiKey"),
       };
       logDelivery("aisensy_request_initiated", requestLog);
