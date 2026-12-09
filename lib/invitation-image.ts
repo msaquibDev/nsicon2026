@@ -6,7 +6,7 @@ import type { InvitationId } from "@/lib/invitation-pdf";
 
 type Sharp = typeof import("sharp").default;
 let sharpInstance: Promise<Sharp> | undefined;
-export const INVITATION_IMAGE_LAYOUT_VERSION = "event-name-heading-v2";
+export const INVITATION_IMAGE_LAYOUT_VERSION = "event-name-heading-v3";
 
 async function getSharp() {
   sharpInstance ??= (async () => {
@@ -36,7 +36,7 @@ async function getSharp() {
 const flyerImages: Record<InvitationId, string> = {
   banquet: "banquet.jpg",
   gala: "gala dinner.jpg",
-  inaugural: "inaugural dinner.jpg",
+  inaugural: "inaugural dinner1.jpg",
 };
 
 const flyerOverlays: Record<
@@ -99,9 +99,9 @@ const flyerOverlays: Record<
     nameMaxChars: 36,
     nameAlign: "left",
     nameColor: "#6b2b22",
-    qrX: 875,
-    qrY: 1390,
-    qrSize: 220,
+    qrX: 790,
+    qrY: 1370,
+    qrSize: 180,
   },
 };
 
