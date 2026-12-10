@@ -335,7 +335,7 @@ async function sendWhatsApp(registration: Registration, origin: string, jobId: O
         });
         return false;
       }
-      const qrData = new URL(`/scan?code=${encodeURIComponent(registration.qr_code)}`, base).toString();
+      const qrData = registration.qr_code;
       const token = sealInvitationLink({
         name: registration.name,
         qrCode: registration.qr_code,
@@ -549,7 +549,7 @@ export async function processInvitationDeliveryJob(jobId: string) {
     return;
   }
 
-  const qrData = new URL(`/scan?code=${encodeURIComponent(registration.qr_code)}`, process.env.NEXTAUTH_URL || job.origin).toString();
+  const qrData = registration.qr_code;
   const emailTask = (async () => {
     let pdf: Buffer;
     try {

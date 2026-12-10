@@ -102,7 +102,7 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: "Registration not found. Search again to download the invitation." }, { status: 404 });
       }
 
-      const qrData = new URL(`/scan?code=${encodeURIComponent(invitation.qr_code)}`, process.env.NEXTAUTH_URL || request.nextUrl.origin).toString();
+      const qrData = invitation.qr_code;
       const pdf = await createInvitationPdf(invitation.name, qrData, normalizeInvitationIds(invitation));
       return new NextResponse(pdf, {
         headers: {
